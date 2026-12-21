@@ -1,6 +1,7 @@
 """Provider-agnostic tool-calling loop with native wire formats, Shield gating, and credit tracking."""
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -69,6 +70,28 @@ DEFAULT_EXTERNAL_TOOLS = frozenset({
 })
 
 
+_DISPLAY_TEXT_LIMIT = 300
+
+
+def describe_action(tool: str, arguments: dict[str, Any]) -> str:
+    """Render a queued tool call for the approver without hiding anything that changes its target.
+
+    Every argument is shown. Short values (repo, number, head/base, ...) come first and are never cut.
+    Long strings (e.g. a comment body) are shortened, with their full length and SHA-256, so padding
+    one field cannot push another out of view.
+    """
+    def render(value: Any) -> str:
+        if isinstance(value, str) and len(value) > _DISPLAY_TEXT_LIMIT:
+            digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+            shown = json.dumps(value[:_DISPLAY_TEXT_LIMIT], ensure_ascii=False)
+            return f"{shown}… [{len(value)} chars, sha256:{digest}]"
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    is_long = {k: isinstance(v, str) and len(v) > _DISPLAY_TEXT_LIMIT for k, v in arguments.items()}
+    ordered = sorted(arguments, key=lambda k: (is_long[k], str(k)))
+    return f"{tool}(" + ", ".join(f"{k}={render(arguments[k])}" for k in ordered) + ")"
+
+
 def _brake_tool_call(
     spec: Any,
     arguments: dict[str, Any],
@@ -94,9 +117,7 @@ def _brake_tool_call(
             channel=turn.channel_id,
             kind=kind,
             actions=[action],
-            # The approver must see exactly what will run, not just the tool name.
-            summary=f"{spec.name}({json.dumps(arguments, ensure_ascii=False, default=str)[:800]}) "
-            f"requested by {turn.person_id}",
+            summary=f"{describe_action(spec.name, arguments)} requested by {turn.person_id}",
             caps=caps,
         )
         turn.pending_labels.append(label)

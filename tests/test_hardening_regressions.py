@@ -275,6 +275,15 @@ def test_router_shows_pending_draft_and_public_callers_cannot_confirm() -> None:
     assert done is not None and "C1 applied" in done and calls == ["comment:ship it"]
 
 
+def test_approver_sees_target_fields_even_after_padding() -> None:
+    # A model ordering a padded body first must not push the real target out of the approver's view.
+    args = {"body": "x" * 5000, "repo": "victim/other", "number": 9}
+    shown = engine.describe_action("comment_on_pr", args)
+    assert shown.startswith('comment_on_pr(number=9, repo="victim/other", body=')
+    assert "[5000 chars, sha256:" in shown
+    assert len(shown) < 600
+
+
 def test_message_tools_locked_after_production_read() -> None:
     ok, reason = shield.gate_tool(
         "post_to_channel", shield.MESSAGE, policy=shield.ShieldPolicy(), tainted_external=False, read_production=True
