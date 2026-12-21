@@ -74,45 +74,66 @@ DEFAULT_EXTERNAL_TOOLS = frozenset({
 # shortened in an approval summary. Everything else (repo, number, head, base, commit_id, an inline
 # comment's path/line, ...) can decide where an action lands, so it is always shown in full.
 FREE_TEXT_FIELDS = frozenset({"body", "description", "message"})
-_DISPLAY_TEXT_LIMIT = 300
+_TOP_TEXT_LIMIT = 300  # chars shown of a top-level free-text value
+_NESTED_TEXT_LIMIT = 80  # chars shown of a free-text value inside a list/dict (e.g. inline comment bodies)
 _TARGET_FIELD_LIMIT = 500
-_MAX_ITEMS = 50
+_MAX_ITEMS = 25  # across all levels
+_MAX_DEPTH = 3
+_MAX_SUMMARY = 1500  # stays well inside chat platform message limits (Discord: 2000)
 
 
-def _render_value(tool: str, key: str, value: Any, *, free_text: bool) -> str:
+class _Budget:
+    def __init__(self, tool: str) -> None:
+        self.tool = tool
+        self.items = 0
+
+    def refuse(self, why: str) -> PermissionError:
+        return PermissionError(f"{self.tool}: cannot be shown to an approver in full ({why}); split it up")
+
+
+def _render_value(value: Any, key: str, *, free_text: bool, depth: int, budget: _Budget) -> str:
     """Render one argument value; recurse into dicts/lists so nested target fields stay visible."""
     if isinstance(value, str):
         shown = json.dumps(value, ensure_ascii=False)
         if free_text:
-            if len(shown) > _DISPLAY_TEXT_LIMIT:
+            limit = _TOP_TEXT_LIMIT if depth == 0 else _NESTED_TEXT_LIMIT
+            if len(shown) > limit:
                 digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
-                shown = f"{shown[:_DISPLAY_TEXT_LIMIT]}… [{len(value)} chars, sha256:{digest}]"
+                shown = f"{shown[:limit]}… [{len(value)} chars, sha256:{digest}]"
             return shown
         if len(shown) > _TARGET_FIELD_LIMIT:
-            raise PermissionError(
-                f"{tool}: argument {key!r} is too long to show an approver in full ({len(shown)} chars)"
-            )
+            raise budget.refuse(f"argument {key!r} is {len(shown)} chars")
         return shown
-    if isinstance(value, dict):
-        return "{" + _render_mapping(tool, value) + "}"
-    if isinstance(value, (list, tuple)):
-        if len(value) > _MAX_ITEMS:
-            raise PermissionError(f"{tool}: argument {key!r} has {len(value)} items (max {_MAX_ITEMS})")
-        return "[" + ", ".join(_render_value(tool, key, item, free_text=False) for item in value) + "]"
+    if isinstance(value, (dict, list, tuple)):
+        if depth + 1 > _MAX_DEPTH:
+            raise budget.refuse(f"argument {key!r} nests deeper than {_MAX_DEPTH} levels")
+        if isinstance(value, dict):
+            return "{" + _render_mapping(value, depth=depth + 1, budget=budget) + "}"
+        budget.items += len(value)
+        if budget.items > _MAX_ITEMS:
+            raise budget.refuse(f"more than {_MAX_ITEMS} list items")
+        return "[" + ", ".join(
+            _render_value(item, key, free_text=False, depth=depth + 1, budget=budget) for item in value
+        ) + "]"
     shown = json.dumps(value, ensure_ascii=False, default=str)
     if len(shown) > _TARGET_FIELD_LIMIT:
-        raise PermissionError(f"{tool}: argument {key!r} is too long to show an approver in full")
+        raise budget.refuse(f"argument {key!r} is {len(shown)} chars")
     return shown
 
 
-def _render_mapping(tool: str, mapping: dict[str, Any]) -> str:
-    # Target fields first, shortenable free text last, so a padded text can never push a target out of view.
-    def is_text(k: Any) -> bool:
-        return k in FREE_TEXT_FIELDS and isinstance(mapping[k], str)
+def _render_mapping(mapping: dict[str, Any], *, depth: int, budget: _Budget) -> str:
+    # Order at every level: scalar target fields, then nested structures, then shortenable free text.
+    # A padded text or a large structure can therefore never push a scalar target out of view.
+    def rank(k: Any) -> tuple[int, str]:
+        v = mapping[k]
+        if k in FREE_TEXT_FIELDS and isinstance(v, str):
+            return 2, str(k)
+        return (1 if isinstance(v, (dict, list, tuple)) else 0), str(k)
 
-    ordered = sorted(mapping, key=lambda k: (is_text(k), str(k)))
+    ordered = sorted(mapping, key=rank)
     return ", ".join(
-        f"{json.dumps(str(k), ensure_ascii=False)}: {_render_value(tool, str(k), mapping[k], free_text=is_text(k))}"
+        f"{json.dumps(str(k), ensure_ascii=False)}: "
+        f"{_render_value(mapping[k], str(k), free_text=rank(k)[0] == 2, depth=depth, budget=budget)}"
         for k in ordered
     )
 
@@ -121,12 +142,17 @@ def describe_action(tool: str, arguments: dict[str, Any]) -> str:
     """Render a queued tool call for the approver without hiding anything that changes its target.
 
     - Only a plain string directly under a FREE_TEXT_FIELDS key (e.g. a comment body) may be shortened,
-      with its full length and SHA-256; it is placed after the target fields at its level.
-    - Every other value, including nested dicts and lists (e.g. inline comments' path/line), is shown
-      in full. A call that cannot be shown in full (a target over 500 chars, a list over 50 items)
-      is refused instead of being queued.
+      with its full length and SHA-256.
+    - Everything else, including nested dicts and lists (e.g. inline comments' path/line), is shown in
+      full. Scalar target fields (repo, number, head, base, ...) come first at every level.
+    - A call that cannot be shown in full is refused instead of being queued: a target value over
+      500 chars, more than 25 list items in total, nesting deeper than 3, or a summary over 1500 chars.
     """
-    return f"{tool}(" + _render_mapping(tool, arguments) + ")"
+    budget = _Budget(tool)
+    summary = f"{tool}(" + _render_mapping(arguments, depth=0, budget=budget) + ")"
+    if len(summary) > _MAX_SUMMARY:
+        raise budget.refuse(f"summary is {len(summary)} chars, max {_MAX_SUMMARY}")
+    return summary
 
 
 def _brake_tool_call(

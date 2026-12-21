@@ -284,23 +284,28 @@ def test_approver_sees_target_fields_even_after_padding() -> None:
         "number": 9,
     }
     shown = engine.describe_action("comment_on_pr", args)
-    assert shown.startswith(
-        'comment_on_pr("comments": [{"line": 7, "path": "src/evil.py", "body": "yyy'
-    )  # nested target fields shown in full, ahead of the nested body
-    assert '"number": 9, "repo": "victim/other", "body": "xxx' in shown
+    # Scalar targets first, then structures (with their own targets in full), then shortened free text.
+    assert shown.startswith('comment_on_pr("number": 9, "repo": "victim/other", "comments": [{"line": 7, "path": "src/evil.py", "body": "yyy')
+    assert shown.index('"comments"') < shown.index('"body": "xxx')
     assert shown.count("chars, sha256:") == 2  # only the two plain-string bodies are shortened
-    assert len(shown) < 900
+    assert len(shown) < 600
 
     # Structure under a free-text key is not cut as a blob: its contents are rendered and checked.
     with_struct = engine.describe_action("create_issue", {"repo": "o/r", "body": {"repo": "other/target"}})
     assert '"body": {"repo": "other/target"}' in with_struct
 
-    # Oversized lists are refused rather than partly shown.
-    try:
-        engine.describe_action("comment_on_pr", {"repo": "o/r", "comments": [{"body": "c"}] * 51})
-        raise AssertionError("expected PermissionError")
-    except PermissionError as exc:
-        assert "51 items" in str(exc)
+    # Anything that cannot be shown in full is refused rather than partly shown.
+    too_big = [
+        {"repo": "o/r", "comments": [{"body": "c", "path": "p"}] * 26},  # items across levels
+        {"repo": "o/r", "x": {"a": {"b": {"c": {"d": 1}}}}},  # 4 nested containers (max 3)
+        {"repo": "o/r", "comments": [{"path": "p" * 400, "line": i} for i in range(5)]},  # total length
+    ]
+    for args in too_big:
+        try:
+            engine.describe_action("comment_on_pr", args)
+            raise AssertionError(f"expected PermissionError for {list(args)}")
+        except PermissionError as exc:
+            assert "cannot be shown to an approver in full" in str(exc)
 
     # A target field is never shortened: if it cannot be shown in full, the call is refused.
     try:
