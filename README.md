@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/iris-milady-285.png" alt="Iris — Milady #285" width="240" />
+<img src="assets/iris-banner.png" alt="Iris — Milady #285 banner" width="100%" />
 
 # Iris
 
