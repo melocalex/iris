@@ -34,16 +34,13 @@ class Memory:
     ) -> str | None:
         eid = uuid.uuid4().hex
         raw = json.dumps(payload or {}, ensure_ascii=False)
-        try:
-            self.conn.execute(
+        with self.conn:
+            inserted = self.conn.execute(
                 "INSERT INTO events (id, ts, kind, actor, source_type, dedup_key, sensitivity, payload) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dedup_key) DO NOTHING",
                 (eid, _utc_now(), kind, actor, source_type, dedup_key, sensitivity, raw),
-            )
-            self.conn.commit()
-            return eid
-        except sqlite3.IntegrityError:
-            return None
+            ).rowcount
+        return eid if inserted else None
 
     def latest_event(self, kind: str) -> tuple[str | None, dict[str, Any]]:
         row = self.conn.execute(
@@ -189,26 +186,17 @@ class Memory:
 
     def record_findings(self, repo: str, pr_number: int, head_sha: str, findings: list[dict[str, Any]]) -> None:
         now = _utc_now()
-        self.conn.executemany(
-            "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
-            [
-                (
-                    now,
-                    repo,
-                    pr_number,
-                    head_sha,
-                    f.get("id", f"F{i + 1}"),
-                    f.get("severity", "fix"),
-                    f.get("category", "pattern"),
-                    f.get("path"),
-                    f.get("line"),
-                    str(f.get("claim", ""))[:500],
+        with self.conn:
+            for i, f in enumerate(findings):
+                cur = self.conn.execute(
+                    "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
+                    (now, repo, pr_number, head_sha, f.get("id", f"F{i + 1}"), f.get("severity", "fix"),
+                     f.get("category", "pattern"), f.get("path"), f.get("line"), str(f.get("claim", ""))[:500]),
                 )
-                for i, f in enumerate(findings)
-            ],
-        )
-        self.conn.commit()
+                if f.get("digest"):
+                    self.conn.execute("INSERT INTO finding_feedback(finding_id,digest) VALUES (?,?)",
+                                      (cur.lastrowid,f["digest"]))
 
     def prior_findings(self, repo: str, pr_number: int, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(

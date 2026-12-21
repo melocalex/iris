@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from core.review.diff import git_path, parse_patches
+from .analyzers import contracts, flow
 from .analyzers.incremental import python_changes
 from .analyzers.jvm import analyze_jvm
 
@@ -97,6 +98,7 @@ def _migration_alerts(path: str, kind: str, added: str, dialect: str | None, blo
 def analyze_pr(
     diff: str,
     *,
+    repo: str = "",
     diff_limit: int = 12_000,
     load_source: Callable[[str], str] | None = None,
     files: list[str] | None = None,
@@ -134,6 +136,9 @@ def analyze_pr(
             })
 
     rules_cfg = load_yaml_file(custom_rules_path) if custom_rules_path else {}
+    semantic, dependencies = contracts.settings(rules_cfg)
+    if dependencies and not repo:
+        gaps.append("Repository identity required for contract checks")
     custom_rules = rules_cfg.get("rules") or []
     sql_cfg = rules_cfg.get("sql") or {}
 
@@ -144,6 +149,34 @@ def analyze_pr(
         if path not in touched:
             touched.append(path)
         patch = patches[path]
+        rename = re.search(r"(?m)^rename from (.+)$",block)
+        if rename:
+            old_rules = [r for r in dependencies if r["provider"] == repo and r["path"] == rename[1]]
+            alerts.extend(contracts.evaluate(rename[1],None,old_rules))
+        required = [r for r in dependencies if r["provider"] == repo and r["path"] == path]
+        deleted = "\n+++ /dev/null\n" in block or "\ndeleted file mode " in block
+        analyze_flow = (semantic and Path(path).suffix.lower() in flow.LANGUAGES
+                        and not _TEST_RE.search(path) and not deleted and patch.added)
+        if required or analyze_flow:
+            try:
+                if not deleted:
+                    if not load_source:
+                        raise ValueError("Missing snapshot")
+                    snapshot = load_source(path)
+                    lines = snapshot.split("\n")
+                    if any(n < 1 or n > len(lines) or lines[n-1].rstrip("\r") != line
+                           for n,line in patch.lines.items()):
+                        raise ValueError("Snapshot mismatch")
+                else:
+                    snapshot = None
+                if required:
+                    alerts.extend(contracts.evaluate(path,snapshot,required))
+                if analyze_flow:
+                    alerts.extend(flow.analyze_flow(path,snapshot,patch))
+            except flow.IncompleteTree as exc:
+                gaps.append(f"{path}: {exc}")
+            except Exception as exc:
+                gaps.append(f"{path}: contract or semantic analysis incomplete ({type(exc).__name__})")
         added = "\n".join(patch.lines[n] for n in sorted(patch.added)) if patch.lines else _added_lines(block)
         if not added.strip() and not (path.endswith(".py") and patch.removed_at and patch.lines):
             continue
@@ -169,11 +202,13 @@ def analyze_pr(
             if "onKeyDown" in added and "<svg" not in added:
                 context = "\n".join(patch.lines.values())
                 alerts.extend(a for a in analyze_js_ts_source(path, context) if "onKeyDown" in a["message"])
-            alerts.extend(analyze_with_treesitter(path, added))
+            if not analyze_flow:
+                alerts.extend(analyze_with_treesitter(path, added))
         elif not _TEST_RE.search(path):
             if path.lower().endswith((".kt", ".java")):
                 alerts.extend(analyze_jvm(path, added))
-            alerts.extend(analyze_with_treesitter(path, added))
+            if not analyze_flow:
+                alerts.extend(analyze_with_treesitter(path, added))
 
         for rule in custom_rules:
             pat = rule.get("pattern")

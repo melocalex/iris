@@ -10,12 +10,12 @@ from core.memory import Memory
 
 
 class MeteredAdapter:
-    def __init__(self, adapter, path, metrics, daily_limit):
+    def __init__(self, adapter, path, metrics, daily_limit, *, lock=None):
         self.adapter = adapter
         self.path = path
         self.metrics = metrics
         self.daily_limit = daily_limit
-        self.lock = Lock()
+        self.lock = lock or Lock()
 
     @property
     def model(self):

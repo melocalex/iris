@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import copy
 from pathlib import Path
 from typing import Any, Callable
 
@@ -11,10 +12,11 @@ from core.memory import Memory
 
 from core.review_config import ReviewLayersConfig
 
-from .. import approval, audit, preflight, status
+from .. import approval, audit, feedback, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
 from . import layers
 from .batches import plan_batches
+from .routing import risk_class
 
 
 def execute_pr_review(
@@ -51,6 +53,7 @@ def execute_pr_review(
     # Stage 0: structural preflight (SQL statement parser, Python AST, JS/TS scanner)
     stage0 = preflight.analyze_pr(
         diff,
+        repo=repo,
         body=body,
         checks=checks,
         diff_limit=diff_limit,
@@ -69,6 +72,9 @@ def execute_pr_review(
 
     # Optional deep audit trigger (whole-token matching only)
     reasons = audit.audit_reasons(list(touched), diff_lines=diff_lines)
+    if any(a.get("category") == "cross-repo" for a in stage0["alerts"]):
+        reasons.append("consumer_contract")
+    stage0["risk"] = risk_class(stage0, reasons)
     audit_note = ""
     if reasons and audit_fn is not None:
         audit_note = audit_fn(repo, pr_num, head_sha, reasons)
@@ -155,9 +161,16 @@ def execute_pr_review(
         coverage_gaps=tuple(stage0["coverage_gaps"]),
         diff_truncated=stage0["diff_truncated"] and not batches,
     )
+    visible, fingerprints = feedback.apply_feedback(mem.conn, repo, validated, diff)
+    hidden = len(validated.findings) - len(visible)
     commentable = review.parse_commentable_lines(diff)
-    inline_comments, body_only = review.build_inline_comments(validated.findings, commentable)
-    markdown = review.render_github_review(validated, body_findings=body_only)
+    inline_comments, body_only = review.build_inline_comments(visible, commentable)
+    display = copy(validated)
+    display.findings = visible
+    if hidden:
+        display.summary = f"{hidden} repeated advisory finding(s) hidden by local operator feedback."
+    markdown = review.render_github_review(display, body_findings=body_only)
+
 
     # Post-merge reviews always use COMMENT (never REQUEST_CHANGES on an already merged PR)
     if is_post_merge:
@@ -200,6 +213,7 @@ def execute_pr_review(
                 "path": f.path,
                 "line": f.line,
                 "claim": f.claim,
+                "digest": fingerprints.get(id(f)),
             }
             for f in validated.findings
         ],
@@ -211,6 +225,8 @@ def execute_pr_review(
         "verdict": validated.verdict,
         "event": gh_event,
         "post_merge": is_post_merge,
+        "risk": stage0["risk"],
+        "hidden_advisories": hidden,
         "native_batches": len(batches),
         "coverage": validated.coverage,
         "finding_count": len(validated.findings),
@@ -226,7 +242,7 @@ def execute_pr_review(
             source_type="github:review",
             dedup_key=f"ready:{repo}#{pr_num}:{head_sha}",
         )
-        state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
+        state, desc = status.status_for_verdict(validated.verdict, summary=display.summary)
         set_status_fn(repo, head_sha, status.STATUS_CONTEXT, state, desc)
 
     approval_msg = finish_review(mem, receipt, title)
@@ -237,12 +253,14 @@ def execute_pr_review(
         "verdict": validated.verdict,
         "event": gh_event,
         "post_merge": is_post_merge,
+        "risk": stage0["risk"],
+        "hidden_advisories": hidden,
         "native_batches": len(batches),
         "coverage": validated.coverage,
         "inline_count": len(inline_comments),
         "stage0_alerts": len(stage0["alerts"]),
         "markdown": markdown,
-        "card": review.render_card_summary(repo, pr_num, title, validated),
+        "card": review.render_card_summary(repo, pr_num, title, display),
         "approval_prompt": approval_msg,
     }
 

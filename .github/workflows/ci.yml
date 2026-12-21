@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install editable package with test runner
-        run: pip install -e ".[yaml]" pytest
+        run: pip install -e ".[yaml,semantic]" pytest
       - name: Validate config and boot rules
         run: python -m agents.iris --check
       - name: Run offline test suite & hygiene guards

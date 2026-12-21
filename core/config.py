@@ -206,6 +206,8 @@ class AgentConfig:
     mention_scope: str = "operator"  # operator | team | all
     operator_ids: tuple[str, ...] = ()
     release_logins: tuple[str, ...] = ()
+    cost_routing: bool = False
+    economy_model: str = ""
     max_batches: int = 1
     diff_limit: int = 12_000
     watch_enabled: bool = False
@@ -295,6 +297,8 @@ class AgentConfig:
             mention_scope=str(g("MENTION_SCOPE", data.get("mention_scope"), "operator")).lower(),
             operator_ids=parse_list(g("OPERATOR_IDS", data.get("operator_ids"), ())),
             release_logins=parse_list(g("RELEASE_LOGINS", data.get("release_logins"), ())),
+            cost_routing=parse_bool(g("COST_ROUTING", rev_y.get("cost_routing"), False), key="COST_ROUTING"),
+            economy_model=str(g("ECONOMY_MODEL", rev_y.get("economy_model"), "")).strip(),
             max_batches=int(g("MAX_BATCHES", rev_y.get("max_batches"), 1)),
             diff_limit=int(g("DIFF_LIMIT", rev_y.get("diff_limit"), 12_000)),
             watch_enabled=parse_bool(g("WATCH_ENABLED", rev_y.get("watch_enabled"), False), key="WATCH_ENABLED"),

@@ -8,9 +8,10 @@ import time
 from core import db, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
-from .review_engines import build_engines
+from .review_engines import LLMEngine, build_engines
 from .watcher import run_watch_sweep
 from .watcher.usage import MeteredAdapter
+from .watcher.routing import configured_router
 
 
 def validate_runtime(cfg):
@@ -20,6 +21,8 @@ def validate_runtime(cfg):
         raise ValueError("review.max_batches must be positive")
     if cfg.diff_limit <= 0:
         raise ValueError("review.diff_limit must be positive")
+    if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
+        raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
         return
     if not cfg.watched_repos or any(
@@ -93,6 +96,8 @@ def watch_once(cfg, path, github, engines, metrics, rules):
             for result in results:
                 metrics.inc(f"iris_reviews_{result['verdict']}_total")
                 metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
+                if result.get("hidden_advisories"):
+                    metrics.inc("iris_advisories_hidden_total", result["hidden_advisories"])
                 if result.get("native_batches"):
                     metrics.inc("iris_reviews_batched_total")
                 if result.get("status_recovered"):
@@ -113,7 +118,10 @@ def configure_tasks(sup, cfg, path, adapter, rules):
         sup.add_periodic("scheduler", 60, lambda: deliver_due(path, slack, sup.metrics))
     if cfg.watch_enabled:
         github = GitHubApp()
+        engines = build_engines(cfg)
         if adapter is not None:
-            adapter = MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd)
-        engines = build_engines(cfg, adapter=adapter)
+            if cfg.cost_routing:
+                engines["llm"] = configured_router(cfg, adapter, path, sup.metrics)
+            else:
+                engines["llm"] = LLMEngine(MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd))
         sup.add_periodic("watcher", 120, lambda: watch_once(cfg, path, github, engines, sup.metrics, rules))

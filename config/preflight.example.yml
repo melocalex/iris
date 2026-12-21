@@ -15,3 +15,15 @@ sql:
   dialect_paths:
     - path_regex: "^db/mysql/"
       dialect: mysql
+
+# Requires the semantic extra and commit source. See docs/review-intelligence.md.
+semantic: false
+
+# Only declare consumers whose names and paths can be shared with the provider repository.
+contracts: []
+#  - provider: your-org/api
+#    path: openapi.json
+#    consumer: your-org/mobile
+#    consumer_path: src/Order.kt
+#    pointer: /components/schemas/Order/properties/amount/type
+#    equals: string

@@ -36,6 +36,7 @@ class Finding:
     line: int | None = None
     code_suggestion: str = ""
     analysis_limit: str = ""
+    model_advisory: bool = False
 
 
 @dataclass
@@ -187,6 +188,8 @@ def validate_review_dict(
                 path=path,
                 line=line,
                 code_suggestion=str(item.get("code_suggestion") or "").strip(),
+                model_advisory=(str(item.get("severity")).strip().lower() in ("fix", "suggestion")
+                                and cat not in ("unproven", "security", "integrity", "concurrency", "cross-repo")),
                 analysis_limit=str(item.get("analysis_limit") or "").strip(),
             )
         )

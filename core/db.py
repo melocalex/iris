@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Protocol
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -100,6 +100,13 @@ CREATE TABLE IF NOT EXISTS review_findings (
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'withdrawn', 'false_positive'))
 );
 CREATE INDEX IF NOT EXISTS ix_review_findings_pr ON review_findings(repo, pr_number, head_sha);
+
+CREATE TABLE IF NOT EXISTS finding_feedback (
+    finding_id INTEGER PRIMARY KEY REFERENCES review_findings(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL,
+    expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_feedback_digest ON finding_feedback(digest);
 
 CREATE TABLE IF NOT EXISTS runtime_state (
     key TEXT PRIMARY KEY,

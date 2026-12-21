@@ -11,7 +11,7 @@ COPY locales/ ./locales/
 COPY openbot/ ./openbot/
 COPY config/*.example.yml ./config/
 
-RUN pip install --no-cache-dir ".[yaml]" && mkdir -p /data && chown -R iris:iris /app /data
+RUN pip install --no-cache-dir ".[yaml,semantic]" && mkdir -p /data && chown -R iris:iris /app /data
 
 USER iris
 ENV IRIS_DB_PATH=/data/iris.db \

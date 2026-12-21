@@ -12,7 +12,7 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/core%20deps-0%20mandatory-2ea44f.svg" alt="Zero mandatory core deps" />
-  <img src="https://img.shields.io/badge/tests-161%20passed%20(offline)-2ea44f.svg" alt="161 offline tests passed" />
+  <img src="https://img.shields.io/badge/tests-183%20passed%20(offline)-2ea44f.svg" alt="183 offline tests passed" />
   <img src="https://img.shields.io/badge/evals-31%2F31%20synthetic-2ea44f.svg" alt="31/31 synthetic evals passing" />
   <img src="https://img.shields.io/badge/MCP-5%20tools-6f42c1.svg" alt="MCP ready" />
   <img src="https://img.shields.io/badge/PRs-welcome%20(she%20reviews)-f85149.svg" alt="PRs welcome" />
@@ -145,11 +145,15 @@ The repository ships a 31-case offline evaluation suite in [`evals/cases.py`](ev
 Run it yourself with no API keys and no network:
 
 ```bash
-pytest                   # 161 offline unit & hygiene tests
+pytest                   # 183 offline unit & hygiene tests
 python -m evals.runner   # 31/31 synthetic multi-stack eval cases
 ```
 
 ---
+
+## Review controls
+
+[Configure review controls](docs/review-intelligence.md) for local false-positive feedback, Java/Kotlin/TypeScript data flow, consumer contract checks, risk-based model selection and isolated outage tests. The [operations guide](docs/production.md) covers advisory deployment, context limits and recovery.
 
 ## Quick start
 
@@ -159,11 +163,11 @@ Requires **Python 3.11+**. Core runtime has zero mandatory third-party dependenc
 git clone https://github.com/melocalex/iris.git
 cd iris
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[yaml]" pytest
+pip install -e ".[yaml,semantic]" pytest
 
 python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
-pytest                                               # Run 161 offline tests
+pytest                                               # Run 183 offline tests
 python -m evals.runner                               # Run 31-case eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 checks on any unified diff
 python -m agents.iris --run                          # Start daemon (watcher opt-in, see docs/production.md)
