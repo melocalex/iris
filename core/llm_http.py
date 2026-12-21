@@ -13,6 +13,7 @@ from .llm_types import CreditExhaustedError, ModelResponse, ProviderUnavailableE
 # HTTP helper shared by every stdlib adapter
 # --------------------------------------------------------------------------------------------
 
+INVALID_ARGUMENTS_KEY = "__invalid_json_arguments__"
 _UNAVAILABLE_CODES = frozenset({401, 403, 408, 409, 429, 500, 502, 503, 504, 529})
 _CREDIT_MARKERS = ("credit balance", "spend_limit", "insufficient_quota")
 
@@ -154,7 +155,14 @@ class OpenAICompatibleAdapter:
         for tc in msg.get("tool_calls") or []:
             fn = tc.get("function") or {}
             raw_args = fn.get("arguments") or "{}"
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except json.JSONDecodeError:
+                # Truncated/malformed arguments (common with small local models) must not crash the turn:
+                # the unknown key makes the tool call fail, and the error goes back to the model.
+                args = {INVALID_ARGUMENTS_KEY: raw_args[:500]}
+            if not isinstance(args, dict):
+                args = {INVALID_ARGUMENTS_KEY: str(raw_args)[:500]}
             calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
         usage = data.get("usage") or {}
         return ModelResponse(

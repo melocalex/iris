@@ -5,6 +5,7 @@
 - **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; Stage 0 alerts are always findings (a model cannot drop them); path overrides apply only when every touched file matches. `review.engine` still works.
 - **Multi-database Stage 0:** dialect-aware SQL splitter and rules for PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and Oracle (config > path > syntax > PostgreSQL); Django, Alembic, Rails, Prisma schema and Liquibase migration analyzers.
 - DDL inside `DO $$` blocks, functions and T-SQL transactions is checked; dialect detection ignores file names, comments and strings, and expand-contract blockers apply to every dialect. Gemini API keys are redacted.
+- Review fixes: layer findings are ordered by severity before de-duplication (a `fix` can no longer shadow a `blocker` on the same line); OCR keeps its model key in OCR-only mode; the `fake`-in-chain prod check lives in `shield.prod_boot_check`; Stage 0 findings carry no line; Oracle anonymous blocks and quoted/bracketed table names are checked; Prisma analysis resets per hunk; malformed tool-call JSON becomes a tool error; the Antigravity engine reads `IRIS_GEMINI_API_KEY` (falls back to `GEMINI_API_KEY`) and passes it explicitly.
 - Eval suite grows to 26 cases (per-dialect hazards plus clean controls). New `antigravity` optional extra.
 
 ## 0.1.0 (2026-12-21)

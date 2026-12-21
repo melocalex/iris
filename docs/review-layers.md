@@ -76,7 +76,7 @@ result = execute_pr_review(
 )
 ```
 
-OCR calls a model itself. It receives the first enabled provider's key, under its conventional unprefixed
+OCR calls a model itself. It receives the first configured provider's key (even with `llm.enabled: false`, so OCR-only mode works), under its conventional unprefixed
 name (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...), and only inside its isolated subprocess environment.
 The Claude Code CLI never receives any provider key; it uses its own login.
 

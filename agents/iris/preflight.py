@@ -13,7 +13,7 @@ from core.config import load_yaml_file
 from .analyzers import (
     analyze_js_ts_source,
     analyze_liquibase_changelog,
-    analyze_prisma_schema,
+    analyze_prisma_diff,
     analyze_python_migration,
     analyze_python_source,
     analyze_rails_migration,
@@ -83,13 +83,13 @@ def resolve_sql_dialect(path: str, sql_cfg: dict[str, Any], default: str | None 
     return normalize_dialect(str(sql_cfg.get("dialect") or "")) or normalize_dialect(default)
 
 
-def _migration_alerts(path: str, kind: str, added: str, dialect: str | None) -> list[dict[str, Any]]:
+def _migration_alerts(path: str, kind: str, added: str, dialect: str | None, block: str) -> list[dict[str, Any]]:
     if kind == "python":
         return analyze_python_migration(path, added, dialect)
     if kind == "rails":
         return analyze_rails_migration(path, added, dialect)
     if kind == "prisma":
-        return analyze_prisma_schema(path, added)
+        return analyze_prisma_diff(path, block)
     return analyze_liquibase_changelog(path, added, dialect)
 
 
@@ -140,7 +140,9 @@ def analyze_pr(
 
         kind = migration_kind(path)
         if kind is not None and not _TEST_RE.search(path):
-            alerts.extend(_migration_alerts(path, kind, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
+            alerts.extend(
+                _migration_alerts(path, kind, added, resolve_sql_dialect(path, sql_cfg, sql_dialect), block)
+            )
 
         if path.lower().endswith(".sql"):
             alerts.extend(analyze_sql_migration(path, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))

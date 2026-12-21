@@ -201,8 +201,11 @@ class AntigravityEngine:
 
 def _ocr_credentials(cfg: AgentConfig, environ: dict[str, str] | None) -> dict[str, str]:
     """OCR calls a model itself: hand it the first keyed provider's key under the conventional unprefixed
-    name (e.g. `ANTHROPIC_API_KEY`), only inside OCR's isolated subprocess environment."""
-    for settings in cfg.llm.active_providers:
+    name (e.g. `ANTHROPIC_API_KEY`), only inside OCR's isolated subprocess environment.
+
+    Uses the configured providers even when `llm.enabled` is false, so OCR-only mode keeps working.
+    """
+    for settings in (p for p in cfg.llm.providers if p.enabled):
         env_name = cfg.llm.api_key_env(cfg.prefix, settings.name)
         value = secrets.get_secret(env_name, environ=environ) if env_name else None
         if value:

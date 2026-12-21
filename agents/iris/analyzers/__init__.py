@@ -3,6 +3,7 @@
 from .js_ts_analyzer import analyze_js_ts_source
 from .migration_analyzer import (
     analyze_liquibase_changelog,
+    analyze_prisma_diff,
     analyze_prisma_schema,
     analyze_python_migration,
     analyze_rails_migration,
@@ -16,6 +17,7 @@ __all__ = [
     "DIALECTS",
     "analyze_js_ts_source",
     "analyze_liquibase_changelog",
+    "analyze_prisma_diff",
     "analyze_prisma_schema",
     "analyze_python_migration",
     "analyze_python_source",

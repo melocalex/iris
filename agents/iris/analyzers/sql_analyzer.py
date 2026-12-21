@@ -16,6 +16,13 @@ _PLSQL_START_RE = re.compile(
     r"^\s*(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:EDITIONABLE\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE\s+BODY)|DECLARE|BEGIN)\b",
     re.I,
 )
+# Stored PL/SQL units only define code; anonymous DECLARE/BEGIN blocks run immediately and are checked
+# (their `EXECUTE IMMEDIATE 'ALTER TABLE ...'` strings included).
+_PLSQL_UNIT_RE = re.compile(
+    r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:EDITIONABLE\s+|NONEDITIONABLE\s+)?"
+    r"(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE\s+BODY)\b",
+    re.I,
+)
 _DELIMITER_RE = re.compile(r"(?im)^\s*DELIMITER\s+(\S+)\s*$")
 
 
@@ -163,8 +170,12 @@ def _split_top_level(text: str) -> list[str]:
     return [p for p in parts if p]
 
 
+# One identifier part: [bracketed], "double quoted", `backticked` (spaces allowed), or a bare word.
+_IDENT = r"(?:\[[^\]]+\]|\"[^\"]+\"|`[^`]+`|[^\s.(\[\"`]+)"
+_TABLE_NAME = rf"{_IDENT}(?:\s*\.\s*{_IDENT})*"
 _ALTER_TABLE_RE = re.compile(
-    r"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:\S+)\s+(?:WITH\s+(?:NO)?CHECK\s+)?(.*)$", re.I | re.S
+    rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_TABLE_NAME}\s+(?:WITH\s+(?:NO)?CHECK\s+)?(.*)$",
+    re.I | re.S,
 )
 
 
@@ -316,8 +327,8 @@ def analyze_sql_migration(path: str, sql: str, dialect: str | None = None) -> li
     label = DISPLAY[d]
     findings: list[dict[str, str]] = []
     for stmt in split_sql_statements(sql, d):
-        if d == "oracle" and _PLSQL_START_RE.match(stmt):
-            continue  # Oracle PL/SQL units (procedures, packages, triggers) are not schema changes
+        if d == "oracle" and _PLSQL_UNIT_RE.match(stmt):
+            continue  # stored PL/SQL units (procedures, packages, triggers) are not schema changes
         actions = alter_table_actions(stmt)
         for severity, message in _generic_rules(stmt, actions) + _DIALECT_RULES[d](stmt, actions):
             if d != DEFAULT_DIALECT and "(PostgreSQL)" not in message:

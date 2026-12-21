@@ -181,18 +181,43 @@ _PRISMA_FIELD_RE = re.compile(r"^\s*(\w+)\s+(\w+)(\[\])?(\?)?(.*)$")
 
 
 def analyze_prisma_schema(path: str, added: str) -> list[dict[str, str]]:
-    """Flag required scalar fields added to an *existing* model (fields of a newly added model are fine)."""
+    """Flag required scalar fields added to an *existing* model, given only added lines."""
+    return _prisma_scan(path, [(True, line) for line in added.splitlines()])
+
+
+def analyze_prisma_diff(path: str, diff_block: str) -> list[dict[str, str]]:
+    """Same check on a unified-diff block, using context lines to know which block a field is in.
+
+    State resets at every hunk: a field is only "inside a new model" when that model's header line
+    was itself added in the same hunk.
+    """
+    lines: list[tuple[bool, str] | None] = []
+    for raw in diff_block.splitlines():
+        if raw.startswith("@@"):
+            lines.append(None)  # hunk boundary
+        elif raw.startswith("+") and not raw.startswith("+++"):
+            lines.append((True, raw[1:]))
+        elif raw.startswith(" "):
+            lines.append((False, raw[1:]))
+    return _prisma_scan(path, lines)
+
+
+def _prisma_scan(path: str, lines: list[tuple[bool, str] | None]) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     in_new_block = False
-    for line in added.splitlines():
+    for item in lines:
+        if item is None:
+            in_new_block = False
+            continue
+        is_added, line = item
         stripped = line.split("//", 1)[0].strip()
         if re.match(r"^(?:model|enum|type|view|datasource|generator)\s+\w+\s*\{", stripped):
-            in_new_block = True
+            in_new_block = is_added
             continue
         if stripped.startswith("}"):
             in_new_block = False
             continue
-        if in_new_block or not stripped or stripped.startswith("@@"):
+        if not is_added or in_new_block or not stripped or stripped.startswith("@@"):
             continue
         m = _PRISMA_FIELD_RE.match(stripped)
         if not m or m.group(2) not in _PRISMA_SCALARS or m.group(3) or m.group(4):

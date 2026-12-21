@@ -84,7 +84,8 @@ def stage0_findings(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "claim": msg,
                 "mechanism": "Deterministic Stage 0 structural analyzer.",
                 "path": path,
-                "line": alert.get("line"),
+                # Analyzers only see added lines, so their line numbers are not file lines.
+                "line": None,
                 "evidence": f"Stage 0 analyzer on `{path}`" if path else "Stage 0 analyzer (PR metadata / CI checks)",
             }
             continue
@@ -122,6 +123,9 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
     # Stage 0 floor: deterministic alerts are always findings, whatever a model layer returned, so a
     # model can never drop or downgrade a Stage 0 blocker.
     merged["findings"] = stage0_findings(list(ctx.stage0.get("alerts") or [])) + merged["findings"]
+    # The validator keeps the first finding per (category, path, line). Order by severity so a `fix`
+    # from an earlier layer can never shadow a `blocker` that a later layer found on the same line.
+    merged["findings"] = sorted(merged["findings"], key=_severity_rank)
     if not outputs:
         gaps.insert(0, "Only the Stage 0 deterministic preflight ran; no review layer produced a result.")
     if gaps:
@@ -130,6 +134,10 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
     merged["layers_run"] = [f"{layer}:{engine.name}" for layer, engine, _ in outputs]
     merged["layer_notes"] = engine_notes
     return merged
+
+
+def _severity_rank(finding: dict[str, Any]) -> int:
+    return _SEV_RANK.get(str(finding.get("severity") or "fix").strip().lower(), 9)
 
 
 def _merge(results: list[dict[str, Any]]) -> dict[str, Any]:

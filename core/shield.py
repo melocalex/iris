@@ -173,8 +173,8 @@ def prod_boot_check(agent, config) -> list[str]:
         errors.append(f"{agent.name}: tools=None is forbidden in prod; list every allowed tool explicitly")
     if config.mention_scope == "all" and agent.shield.public_profile is None:
         errors.append(f"{agent.name}: mention_scope=all requires shield.public_profile in prod")
-    if config.llm.provider == "fake":
-        errors.append(f"{agent.name}: llm.provider='fake' is forbidden in prod")
+    if any(p.name == "fake" for p in config.llm.active_providers):
+        errors.append(f"{agent.name}: llm provider 'fake' is forbidden anywhere in the prod fallback chain")
     if config.llm.data_collection != "deny":
         errors.append(f"{agent.name}: llm.data_collection must be 'deny' in prod")
     if config.enable_claude_cli:

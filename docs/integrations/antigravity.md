@@ -23,9 +23,9 @@ This gives Antigravity direct access to `preflight_pr`, `fence_untrusted`, `mask
 ## Option B — Headless via the Public Python SDK (`agents/iris/antigravity_engine.py`)
 ```bash
 pip install google-antigravity
-export GEMINI_API_KEY="your_api_key_here"
+export IRIS_GEMINI_API_KEY="your_api_key_here"   # GEMINI_API_KEY is also accepted
 ```
-`run_antigravity_review()` spawns `LocalAgentConfig` in **read-only mode** (no write/shell tools), fences untrusted PR body/diff behind a cryptographic nonce, and returns structured JSON validated by `core/review/`.
+The key is passed to `LocalAgentConfig(api_key=...)` explicitly and never exported into the process environment. `run_antigravity_review()` spawns `LocalAgentConfig` in **read-only mode** (no write/shell tools), fences untrusted PR body/diff behind a cryptographic nonce, and returns structured JSON validated by `core/review/`.
 
 ### As a review layer
 The SDK engine is registered as the `antigravity` deep engine ([`../review-layers.md`](../review-layers.md)).
@@ -37,7 +37,7 @@ review:
     engines: [antigravity]        # or [claude_cli, antigravity] to fall back from Claude Code CLI
     when: risk
 ```
-If the SDK or `GEMINI_API_KEY` is missing, the deep layer reports a coverage gap, so the review is
+If the SDK or the key is missing, the deep layer reports a coverage gap, so the review is
 `partial` and never `clean`. It does not crash.
 
 Gemini models can also be the native `llm` layer through Gemini's OpenAI-compatible endpoint

@@ -132,9 +132,7 @@ class LLMConfig:
 
     def __post_init__(self) -> None:
         self.provider = self.provider.strip().lower()
-        if not self.enabled:
-            self.providers = ()
-        elif not self.providers:
+        if not self.providers:
             # Legacy single-provider config is a chain of one.
             self.providers = (ProviderSettings(self.provider, self.model),)
         active = self.active_providers
@@ -149,7 +147,12 @@ class LLMConfig:
 
     @property
     def active_providers(self) -> tuple[ProviderSettings, ...]:
-        """Enabled providers in fallback order; empty when LLMs are switched off."""
+        """Enabled providers in fallback order; empty when LLMs are switched off (`enabled: false`).
+
+        `providers` keeps the configured entries even then: OCR still needs a model key in OCR-only mode.
+        """
+        if not self.enabled:
+            return ()
         return tuple(p for p in self.providers if p.enabled)
 
     def api_key_env(self, prefix: str, provider: str | None = None) -> str:
@@ -228,12 +231,6 @@ class AgentConfig:
     def is_prod(self) -> bool:
         return self.env.strip().lower().startswith("prod")
 
-    def prod_errors(self) -> list[str]:
-        """Config-level fail-closed checks for prod that cover the whole provider chain, not only the primary."""
-        errors: list[str] = []
-        if any(p.name == "fake" for p in self.llm.active_providers):
-            errors.append("llm.providers: 'fake' is forbidden anywhere in the prod fallback chain")
-        return errors
 
     @classmethod
     def from_sources(

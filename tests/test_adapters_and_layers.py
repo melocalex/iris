@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from agents.iris.review_engines import ReviewContext
+from agents.iris.agent import IRIS
+from agents.iris.review_engines import ReviewContext, build_engines
 from agents.iris.watcher import execute_pr_review
 from agents.iris.watcher.layers import LayerPlan, plan_layers, run_layers, stage0_findings
 from core import config, db, engine, llm_adapters, llm_http, review, shield
@@ -206,7 +207,8 @@ def test_provider_chain_from_env_and_prod_guard() -> None:
     assert names == [("anthropic", "claude-custom", True), ("openai", "gpt-x", False), ("fake", "fake-deterministic", True)]
     assert cfg.llm.provider == "anthropic" and cfg.llm.model == "claude-custom"
     assert cfg.llm.api_key_env("IRIS", "openai") == "IRIS_OPENAI_API_KEY"
-    assert cfg.prod_errors() and "fake" in cfg.prod_errors()[0]
+    prod = config.AgentConfig(env="production", enable_claude_cli=False, llm=cfg.llm)
+    assert any("'fake'" in e for e in shield.prod_boot_check(IRIS, prod))  # A3: covers the whole chain
 
 
 def test_yaml_model_is_never_handed_to_another_provider() -> None:
@@ -365,3 +367,48 @@ def test_execute_pr_review_layered_stage0_only_and_ocr_override() -> None:
             engines={"ocr": _Engine("ocr", {"coverage": "complete", "findings": []})},
         )
         assert res["verdict"] == "clean" and llm_calls == []
+
+
+# ---------------------------------------------------------------- PR #2 review regressions
+
+
+def test_a1_later_layer_blocker_beats_earlier_fix_on_same_line() -> None:
+    ocr = _Engine("ocr", {"coverage": "complete", "findings": [
+        {"severity": "fix", "category": "security", "path": "src/auth.py", "line": 42, "evidence": "src/auth.py:42"}]})
+    deep = _Engine("claude_cli", {"coverage": "complete", "findings": [
+        {"severity": "blocker", "category": "security", "path": "src/auth.py", "line": 42, "evidence": "src/auth.py:42",
+         "claim": "auth bypass"}]})
+    out = run_layers(LayerPlan(("ocr", "deep"), deep_engines=("claude_cli",)), {"ocr": ocr, "claude_cli": deep}, _ctx([]))
+    validated = review.validate_review_dict(out, touched_files={"src/auth.py"})
+    assert validated.verdict == "blocker" and validated.findings[0].claim == "auth bypass"
+
+
+def test_a2_ocr_gets_key_when_llm_layer_is_switched_off() -> None:
+    cfg = config.AgentConfig(llm=config.LLMConfig(provider="anthropic", enabled=False))
+    assert cfg.llm.active_providers == () and cfg.llm.providers[0].name == "anthropic"
+    ocr = build_engines(cfg, environ={"IRIS_ANTHROPIC_API_KEY": "sk-ant-ocr-only-123456789"})["ocr"]
+    assert ocr.provider_key_name == "ANTHROPIC_API_KEY" and ocr.provider_key_value == "sk-ant-ocr-only-123456789"
+
+
+def test_a4_stage0_findings_never_carry_added_line_numbers() -> None:
+    alerts = [dict(BLOCKER_ALERT, line=3), {"severity": "fix", "category": "integrity", "path": "m.sql", "message": "x", "line": 9}]
+    assert [f["line"] for f in stage0_findings(alerts)] == [None]
+
+
+def test_a8_malformed_tool_arguments_become_a_tool_error(monkeypatch) -> None:
+    body = {"choices": [{"message": {"content": "", "tool_calls": [
+        {"id": "c1", "function": {"name": "ping", "arguments": '{"x": "trunc'}}]}}]}
+    monkeypatch.setattr(llm_http.urllib.request, "urlopen", _FakeHTTP(body=body))
+    adapter = llm_http.OpenAICompatibleAdapter(provider="ollama", model="m", api_key="", base_url="http://x")
+    resp = adapter.call("s", [], [], max_tokens=5)
+    assert resp.tool_calls[0]["arguments"] == {llm_http.INVALID_ARGUMENTS_KEY: '{"x": "trunc'}
+
+    reg = ToolRegistry()
+    reg.register(ToolSpec(name="ping", description="ping", tool_class=shield.READ, fn=lambda x="": "pong"))
+    fake = engine.FakeAdapter(provider="ollama", script=[resp, engine.ModelResponse(text="done")])
+    out = engine.run_turn(
+        fake, system_prompt="s", user_message="go", turn=engine.TurnState(person_id="u", channel_id="c"),
+        registry=reg, allowed_tools=frozenset({"ping"}), policy=shield.ShieldPolicy(),
+    )
+    assert out == "done" and fake.recorded_messages[1][-1]["content"].startswith("ERROR")
+

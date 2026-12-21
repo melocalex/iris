@@ -136,3 +136,42 @@ def test_new_provider_keys_are_redacted_and_scrubbed() -> None:
     assert gemini_key not in redacted and "sk-proj" not in redacted
     env = secrets.scrubbed_env(base_env={"PATH": "/bin", "IRIS_GEMINI_API_KEY": gemini_key, "IRIS_OPENAI_API_KEY": "x"})
     assert env == {"PATH": "/bin"}
+
+
+def test_antigravity_key_prefers_prefixed_name_and_is_passed_explicitly(monkeypatch) -> None:
+    import sys
+    import types
+
+    assert antigravity_engine.resolve_gemini_key(environ={"IRIS_GEMINI_API_KEY": "a", "GEMINI_API_KEY": "b"}) == "a"
+    assert antigravity_engine.resolve_gemini_key(environ={"GEMINI_API_KEY": "b"}) == "b"
+
+    seen: dict = {}
+
+    class _Cfg:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+    class _Agent:
+        def __init__(self, cfg):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def chat(self, prompt):
+            async def gen():
+                yield json.dumps(REVIEW_JSON)
+            return gen()
+
+    fake_pkg = types.ModuleType("google.antigravity")
+    fake_pkg.Agent, fake_pkg.LocalAgentConfig = _Agent, _Cfg
+    monkeypatch.setitem(sys.modules, "google.antigravity", fake_pkg)
+    monkeypatch.setattr(antigravity_engine, "is_antigravity_sdk_available", lambda: True)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("IRIS_GEMINI_API_KEY", "AIza-prefixed-test")
+    assert AntigravityEngine().review(_ctx(None)) == REVIEW_JSON
+    assert seen["api_key"] == "AIza-prefixed-test" and "GEMINI_API_KEY" not in os.environ
+

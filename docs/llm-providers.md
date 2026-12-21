@@ -53,7 +53,8 @@ Environment overrides (they beat YAML):
 - `ProviderUnavailableError`: HTTP 401/403/408/409/429/5xx, timeouts and network errors.
 
 Any other error (for example a 400 caused by a malformed request) is raised immediately, because the
-next provider would fail the same way.
+next provider would fail the same way. Malformed tool-call arguments (truncated JSON, common with small
+local models) do not crash the turn: the call fails as a tool error and the model sees the error.
 
 Tool-call history is provider-native. Once a turn has tool calls, the chain only falls back to
 providers with the **same wire format** (for example `openai` to `openrouter`, never `anthropic` to
@@ -65,7 +66,7 @@ broken fallback is found before it is needed.
 
 ### Production rules
 
-`env: prod` refuses to boot when `fake` appears anywhere in the chain, and keeps the existing checks
+`env: prod` refuses to boot when `fake` appears anywhere in the chain (checked in `shield.prod_boot_check`), and keeps the existing checks
 (`data_collection: deny`, local Claude CLI disabled).
 
 ## Adding a provider

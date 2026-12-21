@@ -202,3 +202,38 @@ def test_spoofed_dialect_hints_cannot_remove_blockers() -> None:
     for path in ("migrations/001_add_oracle_prices.sql", "db/mysql/001.sql"):
         assert "blocker:" in _msgs(analyze_sql_migration(path, sql))
 
+
+def test_a5_oracle_anonymous_blocks_are_checked_but_stored_units_are_not() -> None:
+    anon = "BEGIN\n  EXECUTE IMMEDIATE 'ALTER TABLE orders DROP COLUMN legacy';\nEND;\n/\n"
+    assert "DROP" in _msgs(analyze_sql_migration("db/oracle/V9.sql", anon, "oracle"))
+    unit = "CREATE OR REPLACE PROCEDURE p AS BEGIN EXECUTE IMMEDIATE 'ALTER TABLE t DROP COLUMN c'; END;\n/\n"
+    assert analyze_sql_migration("db/oracle/V9.sql", unit, "oracle") == []
+
+
+def test_a6_quoted_and_bracketed_table_names_with_spaces() -> None:
+    assert "NOT NULL" in _msgs(analyze_sql_migration("m.sql", "ALTER TABLE [dbo].[Order Items] ADD [Gift Note] NVARCHAR(10) NOT NULL", "sqlserver"))
+    assert "DROP" in _msgs(analyze_sql_migration("m.sql", 'ALTER TABLE "public"."user accounts" DROP COLUMN legacy', "postgres"))
+    assert "NOT NULL" in _msgs(analyze_sql_migration("m.sql", "ALTER TABLE `my db`.`my table` ADD c INT NOT NULL", "mysql"))
+
+
+def test_a7_prisma_new_model_state_resets_per_hunk() -> None:
+    diff = (
+        "diff --git a/prisma/schema.prisma b/prisma/schema.prisma\n"
+        "@@ -1,3 +1,4 @@\n"
+        "+model Coupon {\n"
+        "+  code String @id\n"
+        " }\n"
+        "@@ -20,4 +21,5 @@ model Account {\n"
+        "   id Int @id\n"
+        "+  region String\n"
+        " }\n"
+    )
+    alerts = analyze_pr(diff)["alerts"]
+    assert any("`region`" in a["message"] for a in alerts)
+    # A field added under an unchanged (context) model header is still in an existing model.
+    ctx_diff = (
+        "diff --git a/prisma/schema.prisma b/prisma/schema.prisma\n@@ -1,3 +1,4 @@\n"
+        " model Account {\n   id Int @id\n+  tier String\n }\n"
+    )
+    assert any("`tier`" in a["message"] for a in analyze_pr(ctx_diff)["alerts"])
+

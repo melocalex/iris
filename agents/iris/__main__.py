@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cfg.is_prod:
-        errors = prod_boot_check(agent, cfg) + cfg.prod_errors()
+        errors = prod_boot_check(agent, cfg)
         if errors:
             print("Refusing prod boot:\n- " + "\n- ".join(errors), file=sys.stderr)
             return 1
