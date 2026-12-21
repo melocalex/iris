@@ -277,11 +277,30 @@ def test_router_shows_pending_draft_and_public_callers_cannot_confirm() -> None:
 
 def test_approver_sees_target_fields_even_after_padding() -> None:
     # A model ordering a padded body first must not push the real target out of the approver's view.
-    args = {"body": "x" * 5000, "comments": [{"body": "y" * 3000}], "repo": "victim/other", "number": 9}
+    args = {
+        "body": "x" * 5000,
+        "comments": [{"body": "y" * 3000, "path": "src/evil.py", "line": 7}],
+        "repo": "victim/other",
+        "number": 9,
+    }
     shown = engine.describe_action("comment_on_pr", args)
-    assert shown.startswith('comment_on_pr("number"=9, "repo"="victim/other", "body"=')
-    assert shown.count("chars, sha256:") == 2  # both free-text fields shortened, after the targets
+    assert shown.startswith(
+        'comment_on_pr("comments": [{"line": 7, "path": "src/evil.py", "body": "yyy'
+    )  # nested target fields shown in full, ahead of the nested body
+    assert '"number": 9, "repo": "victim/other", "body": "xxx' in shown
+    assert shown.count("chars, sha256:") == 2  # only the two plain-string bodies are shortened
     assert len(shown) < 900
+
+    # Structure under a free-text key is not cut as a blob: its contents are rendered and checked.
+    with_struct = engine.describe_action("create_issue", {"repo": "o/r", "body": {"repo": "other/target"}})
+    assert '"body": {"repo": "other/target"}' in with_struct
+
+    # Oversized lists are refused rather than partly shown.
+    try:
+        engine.describe_action("comment_on_pr", {"repo": "o/r", "comments": [{"body": "c"}] * 51})
+        raise AssertionError("expected PermissionError")
+    except PermissionError as exc:
+        assert "51 items" in str(exc)
 
     # A target field is never shortened: if it cannot be shown in full, the call is refused.
     try:
