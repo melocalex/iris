@@ -11,6 +11,7 @@ from typing import Any
 from core.config import load_yaml_file
 
 from .analyzers import analyze_js_ts_source, analyze_python_source, analyze_sql_migration
+from .analyzers.treesitter_analyzer import analyze_with_treesitter
 
 _GENERATED_RE = re.compile(
     r"(?:^|/)(?:CHANGELOG\.md|README\.md|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|"
@@ -109,6 +110,9 @@ def analyze_pr(
             alerts.extend(analyze_python_source(path, added))
         elif path.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not _TEST_RE.search(path):
             alerts.extend(analyze_js_ts_source(path, added))
+            alerts.extend(analyze_with_treesitter(path, added))
+        elif not _TEST_RE.search(path):
+            alerts.extend(analyze_with_treesitter(path, added))
 
         for rule in custom_rules:
             pat = rule.get("pattern")
@@ -121,9 +125,12 @@ def analyze_pr(
                     "message": str(rule.get("message") or f"Matched custom rule {rule.get('id', '')}"),
                 })
 
-    has_critical = any(_CRITICAL_PATH_RE.search(p) and not _TEST_RE.search(p) for p in touched)
+    has_critical_code = any(
+        _CRITICAL_PATH_RE.search(p) and not _TEST_RE.search(p) and not p.lower().endswith(".sql")
+        for p in touched
+    )
     has_tests = any(_TEST_RE.search(p) for p in touched)
-    if has_critical and not has_tests:
+    if has_critical_code and not has_tests:
         alerts.append({
             "severity": "fix",
             "category": "pattern",

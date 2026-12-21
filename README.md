@@ -9,7 +9,7 @@
 A security-hardened, multilingual AI code reviewer and multi-agent harness.<br/>
 Runs headless on her own machine or inside **[OpenBot](https://openbot.run)** via MCP.
 
-`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `41 offline tests passing`
+`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `52 offline tests · 12/12 evals passing`
 
 </div>
 
@@ -64,9 +64,12 @@ pip install -e ".[yaml]"
 
 cp config/iris.example.yml config/iris.yml
 
+python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
 pytest                                               # Run offline suite (no keys, no network)
+python -m evals.runner                               # Run 12-case multi-stack eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 structural checks on any diff
+python -m agents.iris --run                          # Start live supervisor (health + scheduler)
 python -m core.scaffold triage-bot                   # Create another isolated agent
 ```
 

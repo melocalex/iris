@@ -100,6 +100,7 @@ def run_ocr_review(
     fetch_ref: str,
     *,
     rule_file: Path,
+    explicit_bin: str = "",
     model: str = "",
     max_tokens: int = 400_000,
     timeout_s: int = 1200,
@@ -107,7 +108,7 @@ def run_ocr_review(
     provider_key_value: str = "",
 ) -> dict[str, Any]:
     """Build a sanitized two-commit snapshot repo and invoke `ocr review` on it."""
-    binary = find_ocr_binary()
+    binary = find_ocr_binary(explicit_bin=explicit_bin)
     if not binary:
         raise RuntimeError("Open Code Review (`ocr`) binary not found")
     with tempfile.TemporaryDirectory(prefix="iris-ocr-") as tmp:

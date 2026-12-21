@@ -22,3 +22,5 @@ jobs:
         run: python -m agents.iris --check
       - name: Run offline test suite & hygiene guards
         run: pytest -v
+      - name: Run multi-stack eval suite
+        run: python -m evals.runner

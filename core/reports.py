@@ -11,7 +11,8 @@ import datetime
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import shield
+from . import cron, shield
+from .config import load_yaml_file
 
 
 @dataclass
@@ -130,3 +131,21 @@ def pr_health_aggregator(raw: dict[str, Any]) -> dict[str, Any]:
         "By verdict": by_verdict,
         "Top finding categories": [f"{cat}: {cnt}" for cat, cnt in top_categories] or ["none"],
     }
+
+
+def load_report_schedules(yaml_path: Any) -> list[dict[str, Any]]:
+    """Load declarative report schedules from `config/reports.yml`."""
+    from pathlib import Path
+
+    data = load_yaml_file(Path(yaml_path))
+    return [r for r in (data.get("reports") or []) if isinstance(r, dict) and r.get("name")]
+
+
+def due_reports(schedules: list[dict[str, Any]], now: datetime.datetime) -> list[dict[str, Any]]:
+    """Return report entries whose 5-field cron schedule matches `now`."""
+    due: list[dict[str, Any]] = []
+    for entry in schedules:
+        expr = str(entry.get("schedule") or "").strip()
+        if expr and cron.matches_cron(expr, now):
+            due.append(entry)
+    return due
