@@ -6,11 +6,84 @@
 
 **Iris is a self-hosted code reviewer for pull requests.** Run checks on a local Git diff, embed the reviewer in an MCP host, or connect it to GitHub. The core uses only the Python standard library. Language models are optional.
 
-[Quick start](#quick-start) · [Architecture](#architecture) · [GitHub](#github) · [Evaluation](#evaluation) · [Documentation](#documentation) · [Contributing](#contributing) · [MIT license](LICENSE)
+[See it work](#see-it-work) · [Quick start](#quick-start) · [Architecture](#architecture) · [GitHub](#github) · [Evaluation](#evaluation) · [Documentation](#documentation) · [Contributing](#contributing) · [MIT license](LICENSE)
 
 Iris separates finding a problem from deciding whether it blocks a change. A model can propose a finding. Python checks the evidence, preserves deterministic findings and computes the verdict. If the review missed part of the diff, the GitHub check stays pending unless a blocker already requires changes.
 
 Iris grew out of a private reviewer that observed **832 pull requests across 36 repositories** and posted **1,438 reviews**. The [deployment history](docs/evaluation.md#private-deployment-history) and the [public test suite](#evaluation) describe separate systems.
+
+## See it work
+
+<p align="center">
+  <img src="assets/iris-review-example.png" width="100%" alt="One pull request with two blockers. Stage 0 flags a NOT NULL column without a default and a payment update without a status guard. The default and spicy voices explain the same findings." />
+</p>
+
+### What Stage 0 catches
+
+Each row is a case in [`evals/cases.py`](evals/cases.py). The third column is the exact Stage 0 message. CI runs every case. No model and no key are needed.
+
+| The PR adds | Severity | Iris says |
+| --- | --- | --- |
+| `requests.get(url, verify=False, timeout=5)` | blocker | TLS certificate verification disabled (`verify=False`). |
+| `logger.info(api_key)` | blocker | Possible secret/PII identifier logged in `info()`: `api_key`. |
+| `while True:` → `fetch_jobs()` | blocker | Unbounded `while True:` loop with no break, return, raise, or sleep/backoff. |
+| `const totalAmount = payload.amount ?? 0;` | blocker | Silent `?? 0` / `\|\| 0` fallback on a monetary field can alter charged/settled amounts. |
+| `db.payment.update({ where: { id }, data: { status: 'CAPTURED' } })` | blocker | Status/state `.update()` does not guard the expected prior status inside `where` (TOCTOU race). |
+| `CREATE INDEX idx_invoices_org ON invoices (org_id);` | fix | CREATE INDEX without CONCURRENTLY blocks writes on hot tables (PostgreSQL). |
+| `const total = pages[0]?.total ?? 0;` | none | No finding. A page count is not money. This case is a clean control. |
+
+### What a model cannot do
+
+A model can propose findings. Python decides which findings count. Run this script from the Iris checkout.
+
+```python
+from agents.iris.preflight import analyze_pr
+from core.review.schema import validate_review_dict
+
+
+def review(diff, model_review, **kwargs):
+    stage0 = analyze_pr(diff)
+    result = validate_review_dict(
+        model_review, stage0_alerts=stage0["alerts"],
+        touched_files=set(stage0["touched_files"]), diff=diff, **kwargs,
+    )
+    return result.verdict, [(f.severity, f.category) for f in result.findings]
+
+
+tls = ("diff --git a/app/client.py b/app/client.py\n@@ -0,0 +1,2 @@\n"
+       "+import requests\n+r = requests.get(url, verify=False, timeout=5)\n")
+calc = "diff --git a/app/calc.py b/app/calc.py\n@@ -0,0 +1 @@\n+total = amount * 100\n"
+lgtm = {"coverage": "complete", "findings": []}
+fake = {"coverage": "complete", "findings": [{
+    "severity": "blocker", "category": "integrity", "path": "app/calc.py", "line": 1,
+    "evidence": "total = amount * 100 * 100"}]}
+real = {"coverage": "complete", "findings": [{
+    "severity": "blocker", "category": "integrity", "path": "app/calc.py", "line": 1,
+    "evidence": "total = amount * 100"}]}
+
+print(review(tls, lgtm))                         # 1. LGTM on a Stage 0 blocker
+print(review(calc, fake))                        # 2. invented quote
+print(review(calc, real))                        # 3. exact quote
+print(review(calc, lgtm, diff_truncated=True))   # 4. partial read, "complete" claim
+```
+
+```text
+('blocker', [('blocker', 'security')])
+('nonblocking', [('fix', 'unproven')])
+('blocker', [('blocker', 'integrity')])
+('inconclusive', [])
+```
+
+1. The model says "LGTM". Stage 0 found `verify=False`, so the verdict stays `blocker`.
+2. The model quotes a line that the diff does not contain. Python changes the finding to `fix` / `unproven`.
+3. The model quotes the added line exactly. The blocker stays.
+4. The diff was truncated. The model claims complete coverage. Python sets the verdict to `inconclusive`.
+
+Text in a PR can also try to give orders to the model. Python code fences that text and locks sensitive tools.
+
+<p align="center">
+  <img src="assets/iris-security-boundary.png" width="100%" alt="Untrusted PR and chat text goes through fence_untrusted, the taint bit, mask_pii and the tool gate. Production reads and writes stay blocked when the turn is tainted. validate_review and preflight_pr stay allowed." />
+</p>
 
 ## Quick start
 
