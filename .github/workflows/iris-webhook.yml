@@ -1,0 +1,64 @@
+name: Iris PR Review Webhook
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  notify-iris:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Iris OpenBot webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.OPENBOT_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.OPENBOT_WEBHOOK_SECRET }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          DELIVERY_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import datetime, hashlib, hmac, json, os, time, urllib.request
+
+          url = os.environ.get("WEBHOOK_URL", "").strip()
+          secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+          if not url or not secret:
+              print("Skipping Iris webhook: OPENBOT_WEBHOOK_URL or OPENBOT_WEBHOOK_SECRET is not configured.")
+              raise SystemExit(0)
+
+          ts = str(int(time.time()))
+          delivery_id = os.environ["DELIVERY_ID"]
+          payload = {
+              "type": "github.pull_request",
+              "occurredAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "data": {
+                  "repo": os.environ["REPO"],
+                  "pr_number": int(os.environ["PR_NUMBER"]),
+                  "action": os.environ["ACTION"],
+                  "head_sha": os.environ["HEAD_SHA"],
+                  "draft": os.environ["DRAFT"].lower() == "true",
+              },
+          }
+          body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+          sig_input = f"{ts}.{delivery_id}.".encode("utf-8") + body
+          sig = "sha256=" + hmac.new(secret.encode("utf-8"), sig_input, hashlib.sha256).hexdigest()
+
+          req = urllib.request.Request(
+              url,
+              data=body,
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "x-openbot-timestamp": ts,
+                  "x-openbot-delivery-id": delivery_id,
+                  "x-openbot-signature": sig,
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              print(resp.status, resp.read().decode("utf-8", "replace"))
+          PY
