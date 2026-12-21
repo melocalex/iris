@@ -6,3 +6,12 @@ rules:
     severity: suggestion
     category: pattern
     message: "Remove leftover `console.debug()` before merge."
+
+# SQL dialect for migration checks (docs/sql-dialects.md).
+# postgres (default) | mysql | mariadb | sqlite | sqlserver | oracle
+# Without this block the dialect is detected from the file path and syntax.
+sql:
+  dialect: postgres
+  dialect_paths:
+    - path_regex: "^db/mysql/"
+      dialect: mysql

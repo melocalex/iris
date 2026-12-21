@@ -6,14 +6,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .llm_settings import ProviderSettings, parse_providers
+from .review_config import ReviewLayersConfig, normalize_layers, parse_layer_overrides
+
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-4-5",
     "openrouter": "anthropic/claude-sonnet-4.5",
+    "openai": "gpt-6.2-sol",
+    "gemini": "gemini-3.8-flash",
+    "ollama": "qwen2.5-coder",
     "fake": "fake-deterministic",
 }
+
 
 # USD per million tokens: (input, cache_write, cache_read, output)
 DEFAULT_PRICING: dict[str, tuple[float, float, float, float]] = {
@@ -120,21 +127,40 @@ class LLMConfig:
     max_output_tokens: int = 60_000
     turn_token_cap: int = 2_000_000
     data_collection: str = "deny"
+    enabled: bool = True
+    providers: tuple[ProviderSettings, ...] = ()
 
     def __post_init__(self) -> None:
         self.provider = self.provider.strip().lower()
+        if not self.providers:
+            # Legacy single-provider config is a chain of one.
+            self.providers = (ProviderSettings(self.provider, self.model),)
+        active = self.active_providers
+        if active:
+            self.provider, self.model = active[0].name, active[0].model
+        else:
+            self.provider = "none"
         if not self.model:
             self.model = DEFAULT_MODELS.get(self.provider, DEFAULT_MODELS["anthropic"])
         if not self.review_model:
             self.review_model = self.model
 
-    def api_key_env(self, prefix: str) -> str:
-        """Prefixed Anthropic key prevents subprocess CLIs from inheriting it automatically."""
-        if self.provider == "anthropic":
-            return f"{prefix}_ANTHROPIC_API_KEY"
-        if self.provider == "openrouter":
-            return f"{prefix}_OPENROUTER_API_KEY"
-        return ""
+    @property
+    def active_providers(self) -> tuple[ProviderSettings, ...]:
+        """Enabled providers in fallback order; empty when LLMs are switched off (`enabled: false`).
+
+        `providers` keeps the configured entries even then: OCR still needs a model key in OCR-only mode.
+        """
+        if not self.enabled:
+            return ()
+        return tuple(p for p in self.providers if p.enabled)
+
+    def api_key_env(self, prefix: str, provider: str | None = None) -> str:
+        """Prefixed key names prevent subprocess CLIs from inheriting provider keys automatically."""
+        name = (provider or self.provider).strip().lower()
+        if name in ("fake", "none", ""):
+            return ""
+        return f"{prefix}_{name.upper().replace('-', '_')}_API_KEY"
 
 
 @dataclass
@@ -192,6 +218,7 @@ class AgentConfig:
     ocr_soak_days: int = 3
     ocr_max_failures: int = 3
     llm: LLMConfig = field(default_factory=LLMConfig)
+    review_layers: ReviewLayersConfig = field(default_factory=ReviewLayersConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     health: HealthConfig = field(default_factory=HealthConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
@@ -203,6 +230,7 @@ class AgentConfig:
     @property
     def is_prod(self) -> bool:
         return self.env.strip().lower().startswith("prod")
+
 
     @classmethod
     def from_sources(
@@ -229,6 +257,23 @@ class AgentConfig:
         log_y = data.get("logging") or {}
         rev_y = data.get("review") or {}
         upd_y = data.get("updates") or {}
+        deep_y = rev_y.get("deep") or {}
+
+        review_engine = str(g("REVIEW_ENGINE", rev_y.get("engine"), "native")).lower()
+        raw_layers = g("REVIEW_LAYERS", rev_y.get("layers"), None)
+        if raw_layers is None:
+            # Back-compat: `review.engine: native|ocr` maps onto a single optional layer.
+            raw_layers = ("ocr",) if review_engine == "ocr" else ("llm",)
+
+        legacy_model_env = f"{prefix}_LLM_MODEL"
+        providers = parse_providers(
+            llm_y.get("providers"),
+            env_map,
+            prefix,
+            legacy_provider=str(g("LLM_PROVIDER", llm_y.get("provider"), "fake")),
+            legacy_model=str(g("LLM_MODEL", llm_y.get("model"), "")),
+            model_from_env=bool(env_map.get(legacy_model_env)),
+        )
 
         return cls(
             slug=slug,
@@ -255,7 +300,7 @@ class AgentConfig:
             require_approval_dm=parse_bool(
                 g("REQUIRE_APPROVAL_DM", rev_y.get("require_approval_dm"), False), key="REQUIRE_APPROVAL_DM"
             ),
-            review_engine=str(g("REVIEW_ENGINE", rev_y.get("engine"), "native")).lower(),
+            review_engine=review_engine,
             enable_claude_cli=parse_bool(
                 g("CLAUDE_CLI", rev_y.get("enable_claude_cli"), True), key="CLAUDE_CLI"
             ),
@@ -277,6 +322,16 @@ class AgentConfig:
                 max_output_tokens=int(g("LLM_MAX_TOKENS", llm_y.get("max_output_tokens"), 60_000)),
                 turn_token_cap=int(g("LLM_TURN_TOKENS", llm_y.get("turn_token_cap"), 2_000_000)),
                 data_collection=str(g("LLM_DATA_COLLECTION", llm_y.get("data_collection"), "deny")).lower(),
+                enabled=parse_bool(g("LLM_ENABLED", llm_y.get("enabled"), True), key="LLM_ENABLED"),
+                providers=providers,
+            ),
+            review_layers=ReviewLayersConfig(
+                layers=normalize_layers(raw_layers),
+                deep_engines=parse_list(
+                    g("REVIEW_DEEP_ENGINES", deep_y.get("engines"), ("claude_cli", "antigravity"))
+                ),
+                deep_when=str(g("REVIEW_DEEP_WHEN", deep_y.get("when"), "risk")),
+                overrides=parse_layer_overrides(rev_y.get("overrides")),
             ),
             budget=BudgetConfig(
                 day_usd=float(g("BUDGET_DAY_USD", budget_y.get("day_usd"), 5.0)),

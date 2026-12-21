@@ -60,7 +60,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     if args.check:
-        print(f"Iris config OK (env={cfg.env}, provider={cfg.llm.provider}, voice={cfg.voice}, engine={cfg.review_engine})")
+        chain = ",".join(p.name for p in cfg.llm.active_providers) or "off"
+        layers = ",".join(("stage0", *cfg.review_layers.layers))
+        print(f"Iris config OK (env={cfg.env}, providers={chain}, voice={cfg.voice}, layers={layers})")
         return 0
 
     if args.onboard:
@@ -85,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.run:
         db_path = cfg.db_path or str(agent.db_path)
-        _ = engine.build_adapter(cfg)  # Fail fast on missing API key before spawning loops
+        if cfg.llm.active_providers:
+            _ = engine.build_adapter(cfg)  # Fail fast on missing API key before spawning loops
         sup = Supervisor(
             health_enabled=cfg.health.enabled,
             health_host=cfg.health.host,

@@ -12,8 +12,8 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/core%20deps-0%20mandatory-2ea44f.svg" alt="Zero mandatory core deps" />
-  <img src="https://img.shields.io/badge/tests-86%20passed%20(offline)-2ea44f.svg" alt="86 offline tests passed" />
-  <img src="https://img.shields.io/badge/evals-12%2F12%20synthetic-2ea44f.svg" alt="12/12 synthetic evals passing" />
+  <img src="https://img.shields.io/badge/tests-130%20passed%20(offline)-2ea44f.svg" alt="130 offline tests passed" />
+  <img src="https://img.shields.io/badge/evals-26%2F26%20synthetic-2ea44f.svg" alt="26/26 synthetic evals passing" />
   <img src="https://img.shields.io/badge/MCP-5%20tools-6f42c1.svg" alt="MCP ready" />
   <img src="https://img.shields.io/badge/PRs-welcome%20(she%20reviews)-f85149.svg" alt="PRs welcome" />
 </p>
@@ -39,10 +39,11 @@ Most AI code reviewers are a single YAML workflow wrapping a system prompt and h
 
 Iris takes the opposite approach:
 
-1. **Structural checks run in Python before any LLM token is spent.** SQL migrations, Python ASTs, and JS/TS files are parsed deterministically.
+1. **Structural checks run in Python before any LLM token is spent.** SQL migrations (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle), ORM migrations (Django, Alembic, Rails, Prisma, Liquibase), Python ASTs, and JS/TS files are parsed deterministically.
 2. **Untrusted text is isolated in code.** Per-turn cryptographic nonces and bidirectional taint locks block prompt injection and production data exfiltration.
 3. **Verdicts come from structured evidence, not prose.** Unproven claims cannot become blockers, and a partial read cannot be reported as clean.
 4. **Humans keep the merge button.** Iris has no `merge` method anywhere in its codebase.
+5. **Every model and every review layer is optional.** Swap or chain LLM providers (Anthropic, OpenAI, OpenRouter, Gemini, Ollama) with ordered fallback, and choose per repo or path which layers run after Stage 0: OCR, a native LLM review, or a deep audit (Claude Code CLI / Antigravity).
 
 <p align="center">
   <img src="assets/iris-pipeline.png" alt="How Iris reviews a pull request: Event In, Stage 0 Preflight, Shield & Brake, Engine & Verdict" width="100%" />
@@ -90,7 +91,7 @@ External PR titles, descriptions, diffs, comments, logs, web pages, and submitte
 
 ## Synthetic eval matrix
 
-The repository ships a 12-case offline evaluation suite in [`evals/cases.py`](evals/cases.py) (9 real-world defect classes and 3 clean controls). These are **synthetic fixtures**, not live production benchmarks.
+The repository ships a 26-case offline evaluation suite in [`evals/cases.py`](evals/cases.py): real-world defect classes across five SQL dialects and five migration tools, plus 9 clean controls. Each dialect has a control, so a rule written for one database cannot leak into another as a false blocker. These are **synthetic fixtures**, not live production benchmarks.
 
 | Case ID | Stack | Lens | Expected Verdict | Caught By |
 | --- | --- | --- | --- | --- |
@@ -106,12 +107,26 @@ The repository ships a 12-case offline evaluation suite in [`evals/cases.py`](ev
 | `clean-py-helper` | Python / FastAPI | control | `clean` | Zero false blockers |
 | `clean-ts-commented-tls` | TypeScript / Node | control | `clean` | Comment-stripped cleanly |
 | `clean-pg-concurrent-index` | Postgres | control | `clean` | Safe concurrent index ignored |
+| `mysql-modify-column-copy` | MySQL / Flyway | rolling-migration | `nonblocking` | `MODIFY COLUMN` without `ALGORITHM=INPLACE, LOCK=NONE` |
+| `clean-mysql-online-index` | MySQL | control | `clean` | PostgreSQL-only `CONCURRENTLY` rule does not leak |
+| `sqlite-add-unique-column` | SQLite | rolling-migration | `blocker` | `ADD COLUMN ... UNIQUE` fails on SQLite |
+| `clean-sqlite-nullable-column` | SQLite | control | `clean` | Nullable column + index |
+| `sqlserver-not-null-go-batches` | SQL Server | rolling-migration | `blocker` | `ADD ... NOT NULL` without `DEFAULT` across `GO` batches |
+| `clean-sqlserver-online-index` | SQL Server | control | `clean` | `WITH (ONLINE = ON)` index |
+| `oracle-add-not-null-paren` | Oracle | rolling-migration | `blocker` | `ADD (col ... NOT NULL)` without `DEFAULT` |
+| `clean-oracle-online-index` | Oracle | control | `clean` | `ONLINE` index |
+| `django-addfield-not-null` | Python / Django | rolling-migration | `blocker` | `AddField` without `null=True` / `db_default` |
+| `clean-django-nullable-field` | Python / Django | control | `clean` | Nullable `AddField` |
+| `alembic-drop-column` | Python / Alembic | rolling-migration | `blocker` | `op.drop_column` |
+| `rails-index-not-concurrent` | Ruby / Rails | rolling-migration | `nonblocking` | `add_index` without `algorithm: :concurrently` |
+| `prisma-required-field` | TypeScript / Prisma | rolling-migration | `blocker` | Required field without `@default` |
+| `liquibase-rename-column` | Java / Liquibase | rolling-migration | `blocker` | `renameColumn` |
 
 Run it yourself with no API keys and no network:
 
 ```bash
-pytest                   # 86 offline unit & hygiene tests
-python -m evals.runner   # 12/12 synthetic multi-stack eval cases
+pytest                   # 130 offline unit & hygiene tests
+python -m evals.runner   # 26/26 synthetic multi-stack eval cases
 ```
 
 ---
@@ -128,8 +143,8 @@ pip install -e ".[yaml]"
 
 python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
-pytest                                               # Run 86 offline tests
-python -m evals.runner                               # Run 12-case eval suite
+pytest                                               # Run 130 offline tests
+python -m evals.runner                               # Run 26-case eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 checks on any unified diff
 python -m agents.iris --run                          # Start daemon (/healthz, /readyz, /metrics)
 ```
@@ -164,6 +179,9 @@ See [`docs/openbot.md`](docs/openbot.md) and [`docs/integrations/antigravity.md`
 
 | Integration | Mode / Auth | Key Capabilities | Guide |
 | --- | --- | --- | --- |
+| **LLM providers** | Anthropic, OpenAI, OpenRouter, Gemini, Ollama (stdlib HTTP) | Ordered fallback chain, per-provider on/off, plug-in registry | [`docs/llm-providers.md`](docs/llm-providers.md) |
+| **Review layers** | `review.layers` + per-repo/path overrides | Stage 0 always; optional OCR, LLM, deep audit (risk-gated) | [`docs/review-layers.md`](docs/review-layers.md) |
+| **Databases & migrations** | Stage 0, no DB connection needed | 5 SQL dialects + Django, Alembic, Rails, Prisma, Liquibase, Flyway | [`docs/sql-dialects.md`](docs/sql-dialects.md) |
 | **Secrets** | systemd `LoadCredentialEncrypted`, `*_FILE`, `sops`/`op`/Vault, Keychain | Zero plaintext `.env` copies required | [`docs/secrets.md`](docs/secrets.md) |
 | **GitHub** | GitHub App (`openssl` JWT signing, zero crypto deps) | Inline reviews, `iris/review` status gate, operator release override | [`docs/integrations/github.md`](docs/integrations/github.md) |
 | **OpenBot** | Workspace folder + MCP stdio (`openbot/mcp.json`) | Persona + all 5 deterministic harness tools with any model | [`docs/openbot.md`](docs/openbot.md) |
@@ -172,7 +190,7 @@ See [`docs/openbot.md`](docs/openbot.md) and [`docs/integrations/antigravity.md`
 | **Discord** | Bot token + guild allowlist | Threaded PR alerts and review discussions | [`docs/integrations/discord.md`](docs/integrations/discord.md) |
 | **Telegram** | Bot token + chat allowlist (long polling) | Inline approval buttons, rejects unlisted chats | [`docs/integrations/telegram.md`](docs/integrations/telegram.md) |
 | **Claude Code CLI** | Ephemeral `git archive` read-only snapshot | Daily update + flag re-verification (fails closed) | [`docs/self-updates.md`](docs/self-updates.md) |
-| **Open Code Review** | `review.engine: ocr` (sanitized 2-commit snapshot) | 3-day soak, SHA-256 + attestation check, auto rollback | [`docs/self-updates.md`](docs/self-updates.md) |
+| **Open Code Review** | `review.layers: [ocr]` (sanitized 2-commit snapshot) | 3-day soak, SHA-256 + attestation check, auto rollback | [`docs/self-updates.md`](docs/self-updates.md) |
 | **Grafana / Loki** | Read-only Viewer token | Taint-locked observability watchers and digests | [`docs/integrations/observability.md`](docs/integrations/observability.md) |
 
 ---

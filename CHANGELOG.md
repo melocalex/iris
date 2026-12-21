@@ -22,6 +22,14 @@
 - Model findings that collide on (category, path, line) keep the more severe one.
 - MCP `validate_review`: with `diff`, touched files come only from the diff; Stage 0 also runs server-side when only `body` or `checks` are passed.
 
+### Providers, review layers, multi-database
+- **LLM providers:** registry with built-in `anthropic`, `openai`, `openrouter`, `gemini` (OpenAI-compatible endpoint), `ollama` (local, no key) and `fake`; ordered fallback chain (`llm.providers`) with per-provider on/off, model and base URL, `IRIS_LLM_PROVIDERS` / `IRIS_LLM_DISABLED` / `IRIS_LLM_ENABLED`. Fallback only on credit/availability errors and never switches wire format mid tool loop. Prod refuses `fake` anywhere in the chain.
+- **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; the Stage 0 floor comes from `validate_review_dict(stage0_alerts=...)` for every layer; path overrides apply only when every touched file matches. `review.engine` still works.
+- **Multi-database Stage 0:** dialect-aware SQL splitter and rules for PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and Oracle (config > path > syntax > PostgreSQL); Django, Alembic, Rails, Prisma schema and Liquibase migration analyzers.
+- DDL inside `DO $$` blocks, functions and T-SQL transactions is checked; dialect detection ignores file names, comments and strings, and expand-contract blockers apply to every dialect. Gemini API keys are redacted.
+- Review fixes: layer findings are ordered by severity before de-duplication (a `fix` can no longer shadow a `blocker` on the same line); OCR keeps its model key in OCR-only mode; the `fake`-in-chain prod check lives in `shield.prod_boot_check`; Oracle anonymous blocks and quoted/bracketed table names are checked; Prisma analysis resets per hunk; malformed tool-call JSON becomes a tool error; the Antigravity engine reads `IRIS_GEMINI_API_KEY` (falls back to `GEMINI_API_KEY`) and passes it explicitly.
+- Eval suite grows to 26 cases (per-dialect hazards plus clean controls). New `antigravity` optional extra.
+
 ## 0.1.0 (2026-12-21)
 - Initial open-source release of **Iris** — security-hardened, multilingual AI code reviewer & multi-agent harness.
 - Core harness: `shield`, `brake`, `config`, `secrets`, `logging`, `health`, `db` (WAL + `0600` backups), `memory`, `rag` (BM25 + graph + optional real embeddings), `reports` (deterministic + cron schedules), `scheduler`, `daemon` (graceful `SIGTERM`), `webhook` (HMAC-SHA256), `clones` (object-only sync + RAG indexer), `handoff`, `scaffold`, `mcp_server`, and `transports` (`slack`, `discord`, `telegram`, `openbot`).

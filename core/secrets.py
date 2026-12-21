@@ -42,7 +42,8 @@ SECRET_PREFIXES = (
 )
 
 SECRET_VALUE_PATTERNS = (
-    re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),  # OpenAI, Anthropic (sk-ant-), OpenRouter (sk-or-)
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"),  # Google / Gemini API keys
     re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"\bxapp-[A-Za-z0-9\-]{10,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}"),

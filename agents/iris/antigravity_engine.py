@@ -53,6 +53,15 @@ def build_review_prompt(
     )
 
 
+def resolve_gemini_key(explicit: str | None = None, *, environ: dict[str, str] | None = None) -> str | None:
+    """Prefixed `IRIS_GEMINI_API_KEY` first (same rule as every provider key), then the SDK's `GEMINI_API_KEY`."""
+    return (
+        explicit
+        or secrets.get_secret("IRIS_GEMINI_API_KEY", environ=environ)
+        or secrets.get_secret("GEMINI_API_KEY", environ=environ)
+    )
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     raw = (text or "").strip()
     if raw.startswith("```"):
@@ -73,15 +82,17 @@ async def run_antigravity_review_async(
     diff: str,
     stage0_alerts: list[dict[str, Any]],
     system_instructions: str = DEFAULT_ANTIGRAVITY_INSTRUCTIONS,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     """Run a read-only PR audit via the public `google-antigravity` Python SDK."""
     if not is_antigravity_sdk_available():
         raise RuntimeError(
             "google-antigravity SDK is not installed. Run: pip install google-antigravity "
-            "and configure GEMINI_API_KEY."
+            "and configure IRIS_GEMINI_API_KEY."
         )
-    if not secrets.get_secret("GEMINI_API_KEY"):
-        raise RuntimeError("Missing GEMINI_API_KEY for the Antigravity Python SDK.")
+    api_key = resolve_gemini_key(api_key)
+    if not api_key:
+        raise RuntimeError("Missing IRIS_GEMINI_API_KEY (or GEMINI_API_KEY) for the Antigravity Python SDK.")
 
     from google.antigravity import Agent, LocalAgentConfig  # type: ignore[import-not-found]
 
@@ -97,7 +108,10 @@ async def run_antigravity_review_async(
         nonce=nonce,
     )
     # Default LocalAgentConfig runs in read-only mode — intentionally omits write/shell CapabilitiesConfig
-    cfg = LocalAgentConfig(system_instructions=f"{system_instructions}\n\n{shield.fence_rule(nonce)}")
+    cfg = LocalAgentConfig(
+        system_instructions=f"{system_instructions}\n\n{shield.fence_rule(nonce)}",
+        api_key=api_key,  # passed explicitly, never exported into the process environment
+    )
     chunks: list[str] = []
     async with Agent(cfg) as agent:
         response = await agent.chat(prompt)

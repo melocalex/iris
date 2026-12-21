@@ -16,6 +16,7 @@ telegram = ["httpx>=0.27"]
 yaml = ["PyYAML>=6.0"]
 embeddings = ["fastembed>=0.4"]
 mcp = ["mcp>=1.2"]
+antigravity = ["google-antigravity"]
 all = [
     "iris-agent[anthropic,pydantic-ai,discord,slack,telegram,yaml,embeddings,mcp]",
 ]
