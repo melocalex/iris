@@ -9,7 +9,7 @@
 A security-hardened, multilingual AI code reviewer and multi-agent harness.<br/>
 Runs headless on her own machine or inside **[OpenBot](https://openbot.run)** via MCP.
 
-`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `59 offline tests · 12/12 evals passing`
+`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `62 offline tests · 12/12 evals passing`
 
 </div>
 
@@ -162,7 +162,8 @@ Full guide: [`docs/integrations/slack.md`](docs/integrations/slack.md)
 
 ---
 
-### 7. Plug in **Claude Code CLI & Open Code Review** (with verified self-updates)
+### 7. Plug in **Antigravity, Claude Code CLI, or Open Code Review**
+- **Google Antigravity ([`docs/integrations/antigravity.md`](docs/integrations/antigravity.md)):** Register `iris-harness` in `~/.gemini/config/mcp_config.json` (App/IDE/CLI) or run headless read-only reviews via `agents/iris/antigravity_engine.py` (`google-antigravity` Python SDK + `GEMINI_API_KEY`).
 - **Claude Code CLI (`core/claude_cli.py`):** Runs strictly read-only inside ephemeral `git archive` snapshots with `--safe-mode`, `--restricted`, and deny globs. Updated daily via `claude update`, then **re-verified** against all isolation flags (fails closed if any disappears).
 - **Open Code Review (`agents/iris/ocr_engine.py`):** Set `review.engine: ocr`. Runs `alibaba/open-code-review` on sanitized two-commit snapshots (`.env`, keys, and author `.opencodereview/` stripped). Auto-updates with a 3-day soak, SHA-256 check, `gh attestation verify`, smoke test, atomic symlink swap, and rollback after 3 failures.  
 Full guide: [`docs/self-updates.md`](docs/self-updates.md)
