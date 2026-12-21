@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from core import db, engine, scheduler
+from core import db, engine, onboarding, scheduler
 from core.agent import use
 from core.config import AgentConfig
 from core.daemon import Supervisor
@@ -25,6 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--defaults", action="store_true", help="Use defaults with --init (non-interactive)")
     parser.add_argument("--run", action="store_true", help="Start live supervisor (health + scheduler + loops)")
     parser.add_argument("--preflight", type=Path, help="Run Stage 0 structural preflight on a unified diff file")
+    parser.add_argument("--onboard", metavar="PERSON_ID", help="Run consent-first teammate onboarding into SQLite")
+    parser.add_argument("--input", dest="inputs", action="append", default=[], help="Source file for --onboard (repeatable)")
+    parser.add_argument("--confirm", action="store_true", help="Confirm and activate the pending onboarding profile")
     args = parser.parse_args(argv)
 
     if args.init:
@@ -58,6 +61,26 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         print(f"Iris config OK (env={cfg.env}, provider={cfg.llm.provider}, voice={cfg.voice}, engine={cfg.review_engine})")
+        return 0
+
+    if args.onboard:
+        db_path = cfg.db_path or str(agent.db_path)
+        sources = []
+        for raw_path in args.inputs:
+            p = Path(raw_path)
+            kind = "cv" if "cv" in p.name.lower() or "resume" in p.name.lower() else (
+                "linkedin" if "linkedin" in p.name.lower() else "writing_sample"
+            )
+            sources.append({"kind": kind, "text": p.read_text(encoding="utf-8")})
+        conn = db.connect(db_path)
+        try:
+            res = onboarding.submit_onboarding(conn, person_id=args.onboard, sources=sources)
+            if args.confirm:
+                onboarding.confirm_profile(conn, person_id=args.onboard, requester_id=args.onboard)
+                res["status"] = "active"
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        finally:
+            conn.close()
         return 0
 
     if args.run:

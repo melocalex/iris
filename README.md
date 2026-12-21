@@ -9,7 +9,7 @@
 A security-hardened, multilingual AI code reviewer and multi-agent harness.<br/>
 Runs headless on her own machine or inside **[OpenBot](https://openbot.run)** via MCP.
 
-`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `52 offline tests · 12/12 evals passing`
+`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `59 offline tests · 12/12 evals passing`
 
 </div>
 
@@ -179,6 +179,7 @@ Full guide: [`docs/integrations/observability.md`](docs/integrations/observabili
 
 - **Generic deterministic reports (`core/reports.py`):** Python computes every number, Shield masks PII on both input and LLM commentary output. No hardcoded sales logic. See [`docs/reports.md`](docs/reports.md).
 - **New isolated agents (`core/scaffold.py`):** Run `python -m core.scaffold <slug>` to generate a complete agent package (explicit allowlist, own SQLite store, own config prefix, OpenBot workspace). Optional single-hop handoffs via `core/handoff.py`. See [`docs/creating-agents.md`](docs/creating-agents.md).
+- **Team onboarding & private communication profiles (`core/onboarding.py`):** Opt-in, PII-masked, nonce-fenced CV/LinkedIn/writing-sample distillation stored as a compact (~150-token) profile awaiting owner confirmation. Injected **only** in that teammate's private DMs, with full export & right-to-forget. See [`docs/onboarding.md`](docs/onboarding.md).
 - **Voices & languages:** Replies match the user or repository automatically. Calm & direct default ([`default.md`](agents/iris/voices/default.md)), opt-in witty pack via `voice: spicy` ([`spicy.md`](agents/iris/voices/spicy.md)), YAML locale packs in [`locales/`](locales/).
 
 ---

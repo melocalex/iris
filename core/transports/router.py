@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core import config, engine, shield
+from core import config, engine, onboarding, shield
 from core.agent import Agent
 from core.memory import Memory
 from core.tools.registry import ToolRegistry
@@ -60,6 +60,16 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         is_public_caller=is_public,
     )
     system_prompt = f"{ctx.agent.persona}\n\n{ctx.agent.contract}"
+    # Private communication profile is injected ONLY in that teammate's own DM (never shared channels).
+    if event.is_dm:
+        profile = onboarding.get_profile(
+            ctx.mem.conn,
+            person_id=event.sender_id,
+            requester_id=event.sender_id,
+            is_dm=True,
+        )
+        if profile is not None:
+            system_prompt += "\n\n" + onboarding.format_profile_hint(profile)
     reply = engine.run_turn(
         ctx.adapter,
         system_prompt=system_prompt,
