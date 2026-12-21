@@ -70,26 +70,38 @@ DEFAULT_EXTERNAL_TOOLS = frozenset({
 })
 
 
+# Free-text content fields: the only arguments that may be shortened in an approval summary.
+# Anything else (repo, number, head, base, commit_id, ...) can decide where an action lands.
+FREE_TEXT_FIELDS = frozenset({"body", "comments", "description", "message"})
 _DISPLAY_TEXT_LIMIT = 300
+_TARGET_FIELD_LIMIT = 500
 
 
 def describe_action(tool: str, arguments: dict[str, Any]) -> str:
     """Render a queued tool call for the approver without hiding anything that changes its target.
 
-    Every argument is shown. Short values (repo, number, head/base, ...) come first and are never cut.
-    Long strings (e.g. a comment body) are shortened, with their full length and SHA-256, so padding
-    one field cannot push another out of view.
+    - Target fields (everything outside FREE_TEXT_FIELDS) come first and are never shortened; a call
+      whose target field is too long to show in full is refused instead of being queued.
+    - Free-text fields come last. If their JSON form is long it is shortened, with its full length and
+      SHA-256, so a padded body can neither hide nor push a target field out of view.
     """
-    def render(value: Any) -> str:
-        if isinstance(value, str) and len(value) > _DISPLAY_TEXT_LIMIT:
-            digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
-            shown = json.dumps(value[:_DISPLAY_TEXT_LIMIT], ensure_ascii=False)
-            return f"{shown}… [{len(value)} chars, sha256:{digest}]"
-        return json.dumps(value, ensure_ascii=False, default=str)
-
-    is_long = {k: isinstance(v, str) and len(v) > _DISPLAY_TEXT_LIMIT for k, v in arguments.items()}
-    ordered = sorted(arguments, key=lambda k: (is_long[k], str(k)))
-    return f"{tool}(" + ", ".join(f"{k}={render(arguments[k])}" for k in ordered) + ")"
+    targets = sorted((k for k in arguments if k not in FREE_TEXT_FIELDS), key=str)
+    texts = sorted((k for k in arguments if k in FREE_TEXT_FIELDS), key=str)
+    parts: list[str] = []
+    for key in targets:
+        shown = json.dumps(arguments[key], ensure_ascii=False, default=str)
+        if len(shown) > _TARGET_FIELD_LIMIT:
+            raise PermissionError(
+                f"{tool}: argument {key!r} is too long to show an approver in full ({len(shown)} chars)"
+            )
+        parts.append(f"{json.dumps(str(key), ensure_ascii=False)}={shown}")
+    for key in texts:
+        shown = json.dumps(arguments[key], ensure_ascii=False, default=str)
+        if len(shown) > _DISPLAY_TEXT_LIMIT:
+            digest = hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16]
+            shown = f"{shown[:_DISPLAY_TEXT_LIMIT]}… [{len(shown)} chars, sha256:{digest}]"
+        parts.append(f"{json.dumps(str(key), ensure_ascii=False)}={shown}")
+    return f"{tool}(" + ", ".join(parts) + ")"
 
 
 def _brake_tool_call(

@@ -277,11 +277,18 @@ def test_router_shows_pending_draft_and_public_callers_cannot_confirm() -> None:
 
 def test_approver_sees_target_fields_even_after_padding() -> None:
     # A model ordering a padded body first must not push the real target out of the approver's view.
-    args = {"body": "x" * 5000, "repo": "victim/other", "number": 9}
+    args = {"body": "x" * 5000, "comments": [{"body": "y" * 3000}], "repo": "victim/other", "number": 9}
     shown = engine.describe_action("comment_on_pr", args)
-    assert shown.startswith('comment_on_pr(number=9, repo="victim/other", body=')
-    assert "[5000 chars, sha256:" in shown
-    assert len(shown) < 600
+    assert shown.startswith('comment_on_pr("number"=9, "repo"="victim/other", "body"=')
+    assert shown.count("chars, sha256:") == 2  # both free-text fields shortened, after the targets
+    assert len(shown) < 900
+
+    # A target field is never shortened: if it cannot be shown in full, the call is refused.
+    try:
+        engine.describe_action("open_release_pr", {"repo": "o/r", "head": "a" * 600 + ":evil", "body": "b"})
+        raise AssertionError("expected PermissionError")
+    except PermissionError as exc:
+        assert "'head'" in str(exc)
 
 
 def test_message_tools_locked_after_production_read() -> None:
