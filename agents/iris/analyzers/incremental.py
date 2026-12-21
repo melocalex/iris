@@ -38,6 +38,15 @@ def python_changes(path: str, patch: Patch, added: str, source: str | None, gaps
             tree = ast.parse(chunk)
         except (SyntaxError, ValueError, RecursionError):
             gaps.append(f"{path}: Python parse incomplete near line {start}")
+            # Run dedent/wrap + comment/string-aware fallback scanner instead of skipping the chunk silently.
+            for item in analyze_python_source(path, chunk):
+                if item.pop("coverage_gap", False):
+                    continue
+                line = start + item["line"] - 1
+                end = start + item.pop("end_line", item["line"]) - 1
+                changes = [n for n in patch.added if line <= n <= end]
+                if changes or any(line < n <= end for n in patch.removed_at):
+                    results.append({**item, "line": line, "file_line": min(changes, default=line)})
             continue
         for item in analyze_python_source(path, chunk, tree=tree):
             line = start + item["line"] - 1

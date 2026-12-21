@@ -420,4 +420,36 @@ EVAL_CASES: tuple[EvalCase, ...] = (
             "+            oldColumnName: name\n"
         ),
     ),
+    EvalCase(
+        id="py-unparseable-hunk-verify-false",
+        stack="python/requests",
+        lens="security",
+        expected_verdict="blocker",
+        expected_keywords=("verify=False",),
+        diff=(
+            "diff --git a/app/client.py b/app/client.py\n"
+            "@@ -20,1 +20,3 @@ def fetch(url, flag):\n"
+            "+    else:\n"
+            "+        resp = requests.get(url, verify=False, timeout=5)\n"
+            "+        return resp.text\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-py-docstring-and-bounded-while",
+        stack="python/worker",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/app/worker.py b/app/worker.py\n"
+            "@@ -10,1 +10,8 @@ def run(url):\n"
+            "+    else:\n"
+            "+        note = \"\"\"\n"
+            "+        Never pass verify=False or call eval(data) in production.\n"
+            "+        \"\"\"\n"
+            "+        while True:\n"
+            "+            if check(url, note):\n"
+            "+                break\n"
+        ),
+    ),
 )
