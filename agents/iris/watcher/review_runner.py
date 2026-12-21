@@ -90,7 +90,13 @@ def execute_pr_review(
     else:
         raise ValueError("Either review_fn or adapter must be provided")
 
-    validated = review.validate_review_dict(raw_result, touched_files=touched or None)
+    # Stage 0 alerts and diff truncation are merged in code: the model cannot drop or override them.
+    validated = review.validate_review_dict(
+        raw_result,
+        touched_files=touched or None,
+        stage0_alerts=stage0["alerts"],
+        diff_truncated=bool(stage0.get("diff_truncated")),
+    )
     commentable = review.parse_commentable_lines(diff)
     inline_comments, body_only = review.build_inline_comments(validated.findings, commentable)
     markdown = review.render_github_review(validated, body_findings=body_only)

@@ -143,10 +143,22 @@ class GitHubApp:
         return self.request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.v3.diff")
 
     def get_pr_files(self, repo: str, number: int, *, per_page: int = 100) -> list[dict[str, Any]]:
-        return self.request("GET", f"/repos/{repo}/pulls/{number}/files?per_page={per_page}") or []
+        # GitHub lists at most 3000 files per PR (30 pages of 100).
+        return self._get_all_pages(f"/repos/{repo}/pulls/{number}/files", per_page=per_page, max_pages=30)
 
     def get_pr_commits(self, repo: str, number: int, *, per_page: int = 100) -> list[dict[str, Any]]:
-        return self.request("GET", f"/repos/{repo}/pulls/{number}/commits?per_page={per_page}") or []
+        # GitHub lists at most 250 commits per PR.
+        return self._get_all_pages(f"/repos/{repo}/pulls/{number}/commits", per_page=per_page, max_pages=3)
+
+    def _get_all_pages(self, path: str, *, per_page: int, max_pages: int) -> list[dict[str, Any]]:
+        """Follow page numbers until a short page, so large PRs are not silently read in part."""
+        items: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            batch = self.request("GET", f"{path}?per_page={per_page}&page={page}") or []
+            items.extend(batch)
+            if len(batch) < per_page:
+                break
+        return items
 
     def get_checks(self, repo: str, ref: str) -> list[dict[str, Any]]:
         data = self.request("GET", f"/repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}/check-runs")

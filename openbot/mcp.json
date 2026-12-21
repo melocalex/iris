@@ -4,7 +4,9 @@
       "command": "python3",
       "args": ["-m", "core.mcp_server"],
       "env": {
-        "PYTHONPATH": "."
+        "PYTHONPATH": ".",
+        "IRIS_MCP_OWNER_ID": "your-chat-user-id",
+        "IRIS_DB_PATH": "store/iris.db"
       }
     }
   }

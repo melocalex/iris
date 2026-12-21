@@ -12,7 +12,8 @@ Copying only `persona.md` into OpenBot would drop Stage 0 structural checks, non
 | `preflight_pr` | Stage 0 SQL statement parser + Python AST + JS/TS structural checks + diff prioritizer |
 | `fence_untrusted` | Wraps external PR/comment/log/web text in a cryptographic per-turn nonce fence |
 | `mask_pii` | Redacts emails, card numbers, phone numbers, and formatted tax IDs |
-| `validate_review` | Validates structured review JSON, strips unproven blockers, derives verdict in code, renders Markdown |
+| `validate_review` | Validates structured review JSON, strips unproven blockers, runs Stage 0 itself when given the PR `diff` and merges its alerts in code, forces partial coverage on truncated diffs, derives verdict in code, renders Markdown |
+| `get_my_profile` | Returns only the profile of the server's configured owner (`IRIS_MCP_OWNER_ID` in the MCP launch env), only in a 1:1 DM |
 
 ## Setup Steps
 1. Point OpenBot at the `openbot/` folder inside your Iris checkout (it reads `openbot/AGENTS.md` and `openbot/persona.md`).
