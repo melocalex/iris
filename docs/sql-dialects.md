@@ -17,7 +17,8 @@ auto-increment and generated columns are exempt), `DROP COLUMN/TABLE` (blocker),
 the PostgreSQL-syntax blockers (`SET NOT NULL`, enum `RENAME VALUE`, `DROP TYPE`). A wrong or spoofed
 dialect guess can therefore only change dialect-specific `fix` rules, never remove a blocker.
 `ALTER TABLE` is found anywhere in a statement, including DDL inside `DO $$ ... $$` blocks and T-SQL
-transactions.
+transactions. `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped and checked as
+statements of their own.
 
 Rules that depend on the edition or version (online index builds, MySQL INSTANT/INPLACE support) are
 `fix`, never `blocker`, because a blocker becomes `REQUEST_CHANGES` on GitHub.

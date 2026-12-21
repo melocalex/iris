@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
 - Stage 0 alerts are now merged into the review findings in code, so the model can no longer turn a deterministic blocker into `clean`.
 - A diff truncated by the prioritizer now forces `coverage: partial` (never `clean`); `analyze_pr` returns `diff_truncated`.

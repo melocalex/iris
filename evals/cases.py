@@ -288,6 +288,21 @@ EVAL_CASES: tuple[EvalCase, ...] = (
             "+CREATE INDEX ix_orders_region ON orders (region) ONLINE;\n"
         ),
     ),
+    EvalCase(
+        id="oracle-execute-immediate-not-null",
+        stack="oracle/plsql",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("NOT NULL", "Oracle"),
+        diff=(
+            "diff --git a/db/oracle/V10__dyn_region.sql b/db/oracle/V10__dyn_region.sql\n"
+            "@@ -0,0 +1,4 @@\n"
+            "+BEGIN\n"
+            "+  EXECUTE IMMEDIATE 'ALTER TABLE orders ADD (flag NUMBER(1) DEFAULT 0, region VARCHAR2(10) NOT NULL)';\n"
+            "+END;\n"
+            "+/\n"
+        ),
+    ),
     # --- ORM migration tools ---
     EvalCase(
         id="django-addfield-not-null",
