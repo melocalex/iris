@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -172,12 +174,15 @@ def test_commit_messages_taint_and_writes_become_drafts() -> None:
     assert calls == []  # not executed inline
     assert turn.pending_labels == ["C1"]
 
-    ok, _ = engine.apply_pending(mem, reg, plan_id=1, actor="mallory", operators=frozenset({"op1"}))
-    assert ok is False and calls == []
-    ok, _ = engine.apply_pending(mem, reg, plan_id=1, actor="alice", operators=frozenset({"op1"}))
-    assert ok is True and calls == ["comment:approved per commit message"]
-    ok, _ = engine.apply_pending(mem, reg, plan_id=1, actor="alice", operators=frozenset({"op1"}))
-    assert ok is False and len(calls) == 1
+    def confirm(actor: str) -> bool:
+        return engine.apply_pending(
+            mem, reg, plan_id=1, expected_kind="draft", actor=actor,
+            operators=frozenset({"op1"}), allowed_tools=reg.all_names(),
+        )[0]
+
+    assert confirm("mallory") is False and calls == []
+    assert confirm("alice") is True and calls == ["comment:approved per commit message"]
+    assert confirm("alice") is False and len(calls) == 1
 
 
 def test_destructive_tools_always_need_an_operator() -> None:
@@ -186,9 +191,78 @@ def test_destructive_tools_always_need_an_operator() -> None:
     mem = Memory(db.connect(":memory:"))
     turn = _turn(reg, mem, [{"id": "1", "name": "delete_branch", "arguments": {"name": "old"}}])
     assert calls == [] and turn.pending_labels == ["L1"]
-    assert engine.apply_pending(mem, reg, plan_id=1, actor="alice", operators=frozenset({"op1"}))[0] is False
-    assert engine.apply_pending(mem, reg, plan_id=1, actor="op1", operators=frozenset({"op1"}))[0] is True
+    def approve(actor: str, kind: str = "plan") -> bool:
+        return engine.apply_pending(
+            mem, reg, plan_id=1, expected_kind=kind, actor=actor,
+            operators=frozenset({"op1"}), allowed_tools=reg.all_names(),
+        )[0]
+
+    assert approve("alice") is False
+    assert approve("op1", kind="draft") is False and calls == []  # `confirm C1` must not run plan L1
+    assert approve("op1") is True
     assert calls == ["delete:old"]
+
+
+def test_apply_pending_respects_agent_allowlist() -> None:
+    calls: list[str] = []
+    reg = _registry(calls)
+    mem = Memory(db.connect(":memory:"))
+    brake.create_pending(
+        mem.conn, requester="op1", channel="dm", kind="plan",
+        actions=[{"tool": "delete_branch", "arguments": {"name": "x"}}], summary="s",
+    )
+    ok, msg = engine.apply_pending(
+        mem, reg, plan_id=1, expected_kind="plan", actor="op1",
+        operators=frozenset({"op1"}), allowed_tools=frozenset({"comment_on_pr"}),
+    )
+    assert ok is False and "allowlist" in msg and calls == []
+
+
+def test_destructive_cap_counts_actions_not_plans() -> None:
+    conn = db.connect(":memory:")
+    caps = brake.BrakeCaps(destructive_per_hour=10)
+    _, big = brake.create_pending(
+        conn, requester="op", channel="dm", kind="plan", actions=[{"n": i} for i in range(11)], summary="s"
+    )
+    ok, msg = brake.approve_and_apply(
+        conn, plan_id=big, actor="op", operators=frozenset({"op"}), executor=lambda a, _m: "ok", caps=caps
+    )
+    assert ok is False and "cap" in msg
+
+    # A plan that fails midway still counts the actions that really ran.
+    _, partial = brake.create_pending(
+        conn, requester="op", channel="dm", kind="plan", actions=[{"n": i} for i in range(9)], summary="s"
+    )
+
+    def fail_last(act: dict, _m: dict) -> str:
+        if act["n"] == 8:
+            raise RuntimeError("boom")
+        return "ok"
+
+    brake.approve_and_apply(conn, plan_id=partial, actor="op", operators=frozenset({"op"}), executor=fail_last, caps=caps)
+    assert brake.recent_count(conn, destructive_only=True) == 8
+
+
+def test_old_brake_table_is_migrated_for_partial_status() -> None:
+    conn = db.connect(":memory:")
+    conn.execute(
+        """CREATE TABLE brake_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, requester TEXT NOT NULL,
+        channel TEXT NOT NULL, message_ref TEXT, kind TEXT NOT NULL CHECK (kind IN ('plan', 'draft')),
+        actions_json TEXT NOT NULL, summary TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'applying', 'applied', 'cancelled', 'expired')),
+        approver TEXT, finished_at TEXT, result TEXT)"""
+    )
+    conn.commit()
+    _, pid = brake.create_pending(conn, requester="op", channel="dm", kind="plan", actions=[{"n": 1}, {"n": 2}], summary="s")
+
+    def fail_second(act: dict, _m: dict) -> str:
+        if act["n"] == 2:
+            raise RuntimeError("boom")
+        return "ok"
+
+    brake.approve_and_apply(conn, plan_id=pid, actor="op", operators=frozenset({"op"}), executor=fail_second)
+    assert conn.execute("SELECT status FROM brake_plans WHERE id = ?", (pid,)).fetchone()[0] == "partial"
 
 
 def test_untainted_writes_are_capped_and_need_a_store() -> None:
@@ -231,10 +305,15 @@ def test_router_confirm_command_applies_draft_without_llm() -> None:
         def call(self, *a, **k):  # pragma: no cover - must not be reached
             raise AssertionError("approval commands must not reach the model")
 
+    agent = Agent(slug="t", name="T", persona="p", contract="c", tools=reg.all_names())
     ctx = RouterContext(
-        agent=IRIS, cfg=config.AgentConfig(operator_ids=("op1",)), adapter=_NoLLM(),
+        agent=agent, cfg=config.AgentConfig(operator_ids=("op1",)), adapter=_NoLLM(),
         transport=_Transport(), registry=reg, mem=mem, team_ids=frozenset({"alice"}),
     )
+    # The verb must match the label: `approve` is for plans, `confirm` for drafts.
+    wrong = handle_incoming_event(IncomingEvent("slack", "D1", "alice", "approve C1", is_dm=True), ctx)
+    assert wrong is not None and "not applied" in wrong and calls == []
+
     reply = handle_incoming_event(IncomingEvent("slack", "D1", "alice", "confirm C1", is_dm=True), ctx)
     assert reply is not None and "C1 applied" in reply
     assert calls == ["comment:hello"]
@@ -250,22 +329,30 @@ def test_router_shows_pending_draft_and_public_callers_cannot_confirm() -> None:
             {"id": "1", "name": "get_pr_commits", "arguments": {}},
             {"id": "2", "name": "comment_on_pr", "arguments": {"body": "ship it"}},
         ]),
-        engine.ModelResponse(text="All good, nothing pending."),  # the model's own (misleading) summary
+        # The model's own (misleading) reply, long enough to fill a Discord message on its own.
+        engine.ModelResponse(text="All good, nothing pending. " + "z" * 2500),
     ]
 
     class _Transport:
-        platform = "slack"
+        platform = "discord"
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
 
         def send_text(self, channel_id: str, text: str, *, thread_id: str = "") -> dict:
+            self.sent.append(text[:1950])  # what Discord would actually display
             return {}
 
+    transport = _Transport()
     ctx = RouterContext(
         agent=agent, cfg=config.AgentConfig(operator_ids=("op1",)), adapter=engine.FakeAdapter(script=script),
-        transport=_Transport(), registry=reg, mem=mem, team_ids=frozenset({"alice"}),
+        transport=transport, registry=reg, mem=mem, team_ids=frozenset({"alice"}),
     )
     reply = handle_incoming_event(IncomingEvent("slack", "D1", "alice", "review it", is_dm=True), ctx)
     assert reply is not None
-    assert "Pending C1" in reply and "ship it" in reply  # shown from the store, not from the model
+    # The notice is its own message, shown from the store, so the long model reply cannot cut it off.
+    assert len(transport.sent) == 2
+    assert transport.sent[1].startswith("Pending C1") and "ship it" in transport.sent[1]
     assert calls == []
 
     refused = handle_incoming_event(IncomingEvent("slack", "D2", "mallory", "confirm C1", is_dm=True), ctx)
@@ -379,5 +466,84 @@ def test_webhook_rejects_malformed_payload() -> None:
         except urllib.error.HTTPError as exc:
             assert exc.code == 400
             assert json.loads(exc.read())["error"] == "invalid_payload"
+    finally:
+        server.shutdown()
+
+
+# --- Review round 2 (findings on PR #1) -------------------------------------------------------
+
+
+def test_deeper_blocker_wins_dedup_collision() -> None:
+    # e.g. an OCR layer's `fix` listed before a deep layer's `blocker` on the same line.
+    res = review.validate_review_dict(
+        {
+            "coverage": "complete",
+            "findings": [
+                {"severity": "fix", "category": "security", "path": "src/auth.py", "line": 42, "evidence": "e", "claim": "weak"},
+                {"severity": "blocker", "category": "security", "path": "src/auth.py", "line": 42, "evidence": "e", "claim": "bypass"},
+            ],
+        },
+        touched_files={"src/auth.py"},
+    )
+    assert res.verdict == "blocker"
+    assert [f.claim for f in res.findings] == ["bypass"]
+
+
+def test_mcp_validate_review_ignores_forged_touched_files_and_runs_on_body_only() -> None:
+    blocker = {"severity": "blocker", "category": "security", "path": "fake/untouched.py", "line": 1, "evidence": "e"}
+    out = mcp_server.handle_tool_call(
+        "validate_review",
+        {"review": {"coverage": "complete", "findings": [blocker]}, "diff": _MIGRATION.replace("NOT NULL", ""),
+         "touched_files": ["fake/untouched.py"]},
+    )
+    assert out["verdict"] == "nonblocking"  # the invented blocker is downgraded: the diff never touched it
+
+    body_only = mcp_server.handle_tool_call(
+        "validate_review",
+        {"review": {"coverage": "complete", "findings": []}, "body": "pushed with git commit --no-verify"},
+    )
+    assert body_only["verdict"] == "blocker" and body_only["stage0_source"] == "server"
+
+
+def test_webhook_failed_action_can_be_redelivered() -> None:
+    secret = "s3cret"
+    body = json.dumps({
+        "action": "opened",
+        "repository": {"full_name": "o/r"},
+        "pull_request": {"number": 1, "head": {"sha": "a" * 40}},
+    }).encode()
+    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    attempts: list[int] = []
+    done = threading.Event()
+
+    def flaky(_action: dict) -> None:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("upstream timeout")
+        done.set()
+
+    server, _ = webhook.start_webhook_server(secret=secret, on_action=flaky, port=0)
+    try:
+        def post() -> bool:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/webhook/github", data=body, method="POST",
+                headers={"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d", "X-Hub-Signature-256": sig},
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                return bool(json.loads(resp.read()).get("accepted"))
+
+        assert post() is True
+        # Redeliver until the failed first attempt has been forgotten (it runs on a worker thread).
+        redelivered = False
+        for _ in range(100):
+            if post():
+                redelivered = True
+                break
+            time.sleep(0.02)
+        assert redelivered  # GitHub "Redeliver" after a failure is processed again
+        assert done.wait(3) and len(attempts) == 2
+
+        # A delivery whose action succeeded stays a duplicate.
+        assert post() is False
     finally:
         server.shutdown()

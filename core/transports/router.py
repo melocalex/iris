@@ -11,7 +11,10 @@ from core.tools.registry import ToolRegistry
 
 from .base import IncomingEvent, TransportAdapter
 
-_BRAKE_CMD_RE = re.compile(r"^(?:approve|confirm)\s+([LC])(\d+)$", re.I)
+_BRAKE_CMD_RE = re.compile(r"^(approve|confirm)\s+([LC])(\d+)$", re.I)
+# `approve` only applies plans (L<n>) and `confirm` only applies drafts (C<n>): ids share one sequence,
+# so the label letter must be checked against the stored kind, never dropped.
+_CMD_KIND = {("approve", "L"): "plan", ("confirm", "C"): "draft"}
 
 
 def _pending_notice(mem: Memory, label: str, platform: str) -> str:
@@ -57,19 +60,25 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
     # Explicit Action Brake approvals (`approve L12` / `confirm C7`) never go through the LLM.
     cmd = _BRAKE_CMD_RE.match((event.text or "").strip())
     if cmd:
-        if is_public and not is_operator:
+        verb, letter, number = cmd.group(1).lower(), cmd.group(2).upper(), cmd.group(3)
+        expected_kind = _CMD_KIND.get((verb, letter))
+        if expected_kind is None:
+            ok, result = False, "use `approve L<n>` for plans and `confirm C<n>` for drafts."
+        elif is_public and not is_operator:
             # A public/external caller would otherwise confirm the draft their own text produced.
             ok, result = False, "drafts requested from public or external callers need an operator."
         else:
             ok, result = engine.apply_pending(
                 ctx.mem,
                 ctx.registry,
-                plan_id=int(cmd.group(2)),
+                plan_id=int(number),
+                expected_kind=expected_kind,
                 actor=event.sender_id,
                 operators=frozenset(ctx.cfg.operator_ids),
+                allowed_tools=ctx.agent.tools,
             )
         msg = shield.sanitize_output(
-            f"{cmd.group(1).upper()}{cmd.group(2)} {'applied' if ok else 'not applied'}: {result}"[:1500],
+            f"{letter}{number} {'applied' if ok else 'not applied'}: {result}"[:1500],
             ctx.transport.platform,
         )
         ctx.transport.send_text(event.channel_id, msg, thread_id=event.thread_id)
@@ -116,11 +125,14 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         max_steps=ctx.cfg.llm.max_tool_steps,
         prefix=ctx.cfg.prefix,
     )
-    if turn.pending_labels:
-        # Show what is waiting for approval from the store, in code: the model's own description
-        # of it may have been written after reading attacker text.
-        reply += "\n\n" + "\n".join(_pending_notice(ctx.mem, label, ctx.transport.platform) for label in turn.pending_labels)
     ctx.transport.send_text(event.channel_id, reply, thread_id=event.thread_id)
+    # Show what is waiting for approval from the store, in code: the model's own description of it may
+    # have been written after reading attacker text. Each notice is its own message, so a long model
+    # reply cannot push it past the transport's length cut (Discord ~2000 chars, Telegram ~4000).
+    for label in turn.pending_labels:
+        notice = _pending_notice(ctx.mem, label, ctx.transport.platform)
+        ctx.transport.send_text(event.channel_id, notice, thread_id=event.thread_id)
+        reply += "\n\n" + notice
     ctx.mem.record_interaction(
         channel=event.channel_id,
         person_id=event.sender_id,

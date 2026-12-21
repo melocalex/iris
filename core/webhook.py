@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
@@ -28,6 +29,11 @@ class _DeliveryCache:
             if len(self._ids) > self._max:
                 self._ids.popitem(last=False)
             return True
+
+    def discard(self, delivery_id: str) -> None:
+        """Forget a digest so a legitimate GitHub "Redeliver" of a failed delivery is processed again."""
+        with self._lock:
+            self._ids.pop(delivery_id, None)
 
 
 def verify_github_signature(body: bytes, signature_header: str, secret: str) -> bool:
@@ -75,9 +81,23 @@ def start_webhook_server(
     host: str = "127.0.0.1",
     port: int = 9109,
     max_bytes: int = 5 * 1024 * 1024,
+    max_workers: int = 4,
+    max_backlog: int = 100,
 ) -> tuple[ThreadingHTTPServer, threading.Thread]:
     """Run an HMAC-authenticated GitHub webhook endpoint at `POST /webhook/github`."""
     seen_deliveries = _DeliveryCache()
+    workers = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="iris-webhook-action")
+    backlog = threading.BoundedSemaphore(max_backlog)
+
+    def _run_action(parsed: dict[str, Any], digest: str) -> None:
+        try:
+            on_action(parsed)
+        except Exception:  # noqa: BLE001 - one bad delivery must not kill the worker
+            # Forget it so a legitimate GitHub "Redeliver" of this failed delivery is processed again.
+            seen_deliveries.discard(digest)
+            logging.getLogger("iris.webhook").exception("webhook action failed: %s", parsed.get("kind"))
+        finally:
+            backlog.release()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
@@ -98,7 +118,8 @@ def start_webhook_server(
                 return
             # A captured, validly signed delivery must not be replayable. Key on the signed body, not on
             # `X-GitHub-Delivery`, which is outside the HMAC and can be changed freely by a replayer.
-            if not seen_deliveries.add(hashlib.sha256(raw).hexdigest()):
+            digest = hashlib.sha256(raw).hexdigest()
+            if not seen_deliveries.add(digest):
                 self._reply(200, {"accepted": False, "reason": "duplicate_delivery"})
                 return
             event_name = self.headers.get("X-GitHub-Event") or ""
@@ -113,12 +134,14 @@ def start_webhook_server(
             if parsed is None:
                 self._reply(200, {"accepted": False, "reason": "ignored_event"})
                 return
-            # Acknowledge first: GitHub times out deliveries after 10s, and a review takes longer.
+            # Bounded backlog: a burst cannot pile up unbounded work behind the HTTP threads.
+            if not backlog.acquire(blocking=False):
+                seen_deliveries.discard(digest)  # let GitHub "Redeliver" it later
+                self._reply(503, {"error": "busy"})
+                return
+            # Acknowledge first (GitHub times out deliveries after 10s), then run on the worker pool.
             self._reply(202, {"accepted": True, "kind": parsed["kind"]})
-            try:
-                on_action(parsed)
-            except Exception:  # noqa: BLE001 - one bad delivery must not kill the handler thread
-                logging.getLogger("iris.webhook").exception("webhook action failed: %s", parsed.get("kind"))
+            workers.submit(_run_action, parsed, digest)
 
         def _reply(self, code: int, obj: dict[str, Any]) -> None:
             data = json.dumps(obj).encode("utf-8")

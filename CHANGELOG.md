@@ -16,6 +16,11 @@
 - `get_pr_files` / `get_pr_commits` now paginate (large PRs were read only in part).
 - Brake plans that fail midway are recorded as `partial` instead of `cancelled`; plan size and destructive-per-hour caps are enforced.
 - Card masking now requires a valid Luhn checksum (timestamps and numeric ids are no longer masked).
+- Brake approvals: `approve` only applies plans `L<n>` and `confirm` only drafts `C<n>` (ids share one sequence); queued tools must still be in the agent's allowlist; each pending notice is sent as its own chat message so a long model reply cannot push it past the transport's length cut.
+- Brake caps count destructive actions actually run (per action, including plans that fail midway) instead of one per plan; an old `brake_plans` table without the `partial` status is migrated in place.
+- Webhook actions run on a bounded worker pool (503 when the backlog is full), and a delivery whose action failed can be redelivered.
+- Model findings that collide on (category, path, line) keep the more severe one.
+- MCP `validate_review`: with `diff`, touched files come only from the diff; Stage 0 also runs server-side when only `body` or `checks` are passed.
 
 ## 0.1.0 (2026-12-21)
 - Initial open-source release of **Iris** — security-hardened, multilingual AI code reviewer & multi-agent harness.

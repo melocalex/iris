@@ -128,8 +128,11 @@ def validate_review_dict(
         # Honest invariant: claiming "complete" while listing unread items is partial.
         coverage = "partial"
 
+    sev_rank = {"blocker": 0, "fix": 1, "suggestion": 2}
     findings: list[Finding] = stage0_findings(stage0_alerts)
-    seen_keys: set[tuple[str, str, int | None]] = set()
+    # Model findings deduplicated by (category, path, line); on a collision the MORE severe one wins,
+    # so a shallow `fix` listed first can never swallow a deeper `blocker` on the same line.
+    model_findings: dict[tuple[str, str, int | None], Finding] = {}
     for i, item in enumerate(raw.get("findings") or [], start=1):
         if not isinstance(item, dict):
             continue
@@ -156,11 +159,11 @@ def validate_review_dict(
             sev = "fix"
 
         dedup_key = (cat, path or "", line)
-        if dedup_key in seen_keys:
+        kept = model_findings.get(dedup_key)
+        if kept is not None and sev_rank[kept.severity] <= sev_rank[sev]:
             continue
-        seen_keys.add(dedup_key)
 
-        findings.append(
+        model_findings[dedup_key] = (
             Finding(
                 id=str(item.get("id") or f"A{i}"),
                 severity=sev,
@@ -177,7 +180,7 @@ def validate_review_dict(
             )
         )
 
-    sev_rank = {"blocker": 0, "fix": 1, "suggestion": 2}
+    findings.extend(model_findings.values())
     findings.sort(key=lambda f: sev_rank.get(f.severity, 9))
 
     priors = [

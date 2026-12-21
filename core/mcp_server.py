@@ -33,15 +33,19 @@ def handle_tool_call(
         alerts = list(arguments.get("stage0_alerts") or [])
         truncated = bool(arguments.get("diff_truncated", False))
         stage0_source = "caller"
-        if arguments.get("diff"):
+        if arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
             # Run Stage 0 here so a manipulated model cannot simply omit the deterministic alerts.
             stage0 = analyze_pr(
-                str(arguments["diff"]),
+                str(arguments.get("diff") or ""),
                 body=str(arguments.get("body") or ""),
                 checks=list(arguments.get("checks") or []),
             )
-            alerts, truncated = stage0["alerts"], bool(stage0["diff_truncated"])
-            touched |= set(stage0["touched_files"])
+            alerts = list(stage0["alerts"]) + (alerts if not arguments.get("diff") else [])
+            truncated = bool(stage0["diff_truncated"]) or (truncated and not arguments.get("diff"))
+            if arguments.get("diff"):
+                # The diff defines the touched files; caller-supplied paths could keep an
+                # invented blocker "on a PR file" that the PR never touched.
+                touched = set(stage0["touched_files"])
             stage0_source = "server"
         res = review.validate_review_dict(
             dict(arguments.get("review") or {}),

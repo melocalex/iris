@@ -206,18 +206,36 @@ def apply_pending(
     registry: ToolRegistry,
     *,
     plan_id: int,
+    expected_kind: str,
     actor: str,
     operators: frozenset[str],
+    allowed_tools: frozenset[str],
     caps: brake.BrakeCaps = brake.BrakeCaps(),
 ) -> tuple[bool, str]:
-    """Execute an approved L<n>/C<n> by running each queued tool call exactly once."""
+    """Execute an approved L<n> (expected_kind='plan') or C<n> ('draft'), each queued call exactly once.
+
+    Every queued tool must still be in this agent's allowlist: a plan queued by another agent sharing
+    the store, or a tool removed from the allowlist since, is refused.
+    """
+    row = mem.conn.execute("SELECT actions_json FROM brake_plans WHERE id = ?", (plan_id,)).fetchone()
+    if row:
+        tools = {str(a.get("tool")) for a in json.loads(row[0] or "[]")}
+        outside = sorted(tools - allowed_tools)
+        if outside:
+            return False, f"Refused: {', '.join(outside)} not in this agent's tool allowlist."
 
     def executor(action: dict[str, Any], _meta: dict[str, Any]) -> str:
         out = registry.get(str(action["tool"])).fn(**(action.get("arguments") or {}))
         return json.dumps(out, ensure_ascii=False, default=str)[:500]
 
     return brake.approve_and_apply(
-        mem.conn, plan_id=plan_id, actor=actor, operators=operators, executor=executor, caps=caps
+        mem.conn,
+        plan_id=plan_id,
+        expected_kind=expected_kind,
+        actor=actor,
+        operators=operators,
+        executor=executor,
+        caps=caps,
     )
 
 
