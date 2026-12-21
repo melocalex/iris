@@ -329,9 +329,28 @@ def analyze_sql_migration(path: str, sql: str, dialect: str | None = None) -> li
     for stmt in split_sql_statements(sql, d):
         if d == "oracle" and _PLSQL_UNIT_RE.match(stmt):
             continue  # stored PL/SQL units (procedures, packages, triggers) are not schema changes
-        actions = alter_table_actions(stmt)
-        for severity, message in _generic_rules(stmt, actions) + _DIALECT_RULES[d](stmt, actions):
-            if d != DEFAULT_DIALECT and "(PostgreSQL)" not in message:
-                message = f"[{label}] {message}"
-            findings.append(_finding(path, severity, message, d))
+        for part in _with_dynamic_sql(stmt):
+            actions = alter_table_actions(part)
+            for severity, message in _generic_rules(part, actions) + _DIALECT_RULES[d](part, actions):
+                if d != DEFAULT_DIALECT and "(PostgreSQL)" not in message:
+                    message = f"[{label}] {message}"
+                findings.append(_finding(path, severity, message, d))
     return findings
+
+
+_EXECUTE_IMMEDIATE_RE = re.compile(r"\bEXECUTE\s+IMMEDIATE\s+'((?:[^']|'')*)'", re.I)
+
+
+def _with_dynamic_sql(stmt: str) -> list[str]:
+    """Split out `EXECUTE IMMEDIATE '...'` literals (Oracle PL/SQL) as statements of their own.
+
+    The literal is unescaped (`''` -> `'`) and removed from the enclosing block, so its DDL is checked
+    exactly once and as complete SQL, not as a fragment that still carries the closing quote.
+    """
+    dynamic: list[str] = []
+
+    def pull(match: re.Match[str]) -> str:
+        dynamic.append(match.group(1).replace("''", "'").strip().rstrip(";"))
+        return "EXECUTE IMMEDIATE NULL"
+
+    return [_EXECUTE_IMMEDIATE_RE.sub(pull, stmt), *dynamic]

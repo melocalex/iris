@@ -237,3 +237,15 @@ def test_a7_prisma_new_model_state_resets_per_hunk() -> None:
     )
     assert any("`tier`" in a["message"] for a in analyze_pr(ctx_diff)["alerts"])
 
+
+def test_b1_execute_immediate_literal_is_analyzed_as_complete_sql() -> None:
+    sql = "BEGIN\n  EXECUTE IMMEDIATE 'ALTER TABLE t ADD (a INT DEFAULT 0, b INT NOT NULL)';\nEND;\n/\n"
+    findings = analyze_sql_migration("db/oracle/V10.sql", sql, "oracle")
+    assert [f["severity"] for f in findings] == ["blocker"] and "NOT NULL" in findings[0]["message"]
+    # Escaped quotes inside the literal, and each dynamic statement reported exactly once.
+    sql2 = (
+        "BEGIN EXECUTE IMMEDIATE 'ALTER TABLE t ADD (c VARCHAR2(5) DEFAULT ''x'' NOT NULL)';"
+        " EXECUTE IMMEDIATE 'ALTER TABLE t DROP COLUMN legacy'; END;\n/\n"
+    )
+    assert [f["message"].count("DROP") for f in analyze_sql_migration("db/oracle/V10.sql", sql2, "oracle")] == [1]
+

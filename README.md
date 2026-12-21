@@ -12,8 +12,8 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/core%20deps-0%20mandatory-2ea44f.svg" alt="Zero mandatory core deps" />
-  <img src="https://img.shields.io/badge/tests-130%20passed%20(offline)-2ea44f.svg" alt="130 offline tests passed" />
-  <img src="https://img.shields.io/badge/evals-26%2F26%20synthetic-2ea44f.svg" alt="26/26 synthetic evals passing" />
+  <img src="https://img.shields.io/badge/tests-131%20passed%20(offline)-2ea44f.svg" alt="131 offline tests passed" />
+  <img src="https://img.shields.io/badge/evals-27%2F27%20synthetic-2ea44f.svg" alt="27/27 synthetic evals passing" />
   <img src="https://img.shields.io/badge/MCP-5%20tools-6f42c1.svg" alt="MCP ready" />
   <img src="https://img.shields.io/badge/PRs-welcome%20(she%20reviews)-f85149.svg" alt="PRs welcome" />
 </p>
@@ -91,7 +91,7 @@ External PR titles, descriptions, diffs, comments, logs, web pages, and submitte
 
 ## Synthetic eval matrix
 
-The repository ships a 26-case offline evaluation suite in [`evals/cases.py`](evals/cases.py): real-world defect classes across five SQL dialects and five migration tools, plus 9 clean controls. Each dialect has a control, so a rule written for one database cannot leak into another as a false blocker. These are **synthetic fixtures**, not live production benchmarks.
+The repository ships a 27-case offline evaluation suite in [`evals/cases.py`](evals/cases.py): real-world defect classes across five SQL dialects and five migration tools, plus 9 clean controls. Each dialect has a control, so a rule written for one database cannot leak into another as a false blocker. These are **synthetic fixtures**, not live production benchmarks.
 
 | Case ID | Stack | Lens | Expected Verdict | Caught By |
 | --- | --- | --- | --- | --- |
@@ -115,6 +115,7 @@ The repository ships a 26-case offline evaluation suite in [`evals/cases.py`](ev
 | `clean-sqlserver-online-index` | SQL Server | control | `clean` | `WITH (ONLINE = ON)` index |
 | `oracle-add-not-null-paren` | Oracle | rolling-migration | `blocker` | `ADD (col ... NOT NULL)` without `DEFAULT` |
 | `clean-oracle-online-index` | Oracle | control | `clean` | `ONLINE` index |
+| `oracle-execute-immediate-not-null` | Oracle / PL/SQL | rolling-migration | `blocker` | `NOT NULL` without `DEFAULT` inside `EXECUTE IMMEDIATE` |
 | `django-addfield-not-null` | Python / Django | rolling-migration | `blocker` | `AddField` without `null=True` / `db_default` |
 | `clean-django-nullable-field` | Python / Django | control | `clean` | Nullable `AddField` |
 | `alembic-drop-column` | Python / Alembic | rolling-migration | `blocker` | `op.drop_column` |
@@ -125,8 +126,8 @@ The repository ships a 26-case offline evaluation suite in [`evals/cases.py`](ev
 Run it yourself with no API keys and no network:
 
 ```bash
-pytest                   # 130 offline unit & hygiene tests
-python -m evals.runner   # 26/26 synthetic multi-stack eval cases
+pytest                   # 131 offline unit & hygiene tests
+python -m evals.runner   # 27/27 synthetic multi-stack eval cases
 ```
 
 ---
@@ -143,8 +144,8 @@ pip install -e ".[yaml]"
 
 python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
-pytest                                               # Run 130 offline tests
-python -m evals.runner                               # Run 26-case eval suite
+pytest                                               # Run 131 offline tests
+python -m evals.runner                               # Run 27-case eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 checks on any unified diff
 python -m agents.iris --run                          # Start daemon (/healthz, /readyz, /metrics)
 ```
