@@ -95,7 +95,7 @@ flowchart TD
 | `nonblocking` | Coverage is complete with advisory findings, questions or follow-up actions. | `success` |
 | `clean` | Coverage is complete with no outstanding findings or questions. | `success` |
 
-For a model blocker, the watcher requires a changed file, a line number on the new side of the diff and an exact quote of that added line after trimming whitespace. This checks the citation. A reviewer still needs to judge whether the code causes the claimed failure.
+For a model blocker, the watcher requires a changed file, a line number on the new side of the diff and an exact quote, after trimming whitespace, of the line the PR added there or deleted at that spot. This checks the citation. A reviewer still needs to judge whether the code causes the claimed failure.
 
 The [review pipeline](agents/iris/watcher/review_runner.py), [verdict rules](core/review/schema.py) and [status mapping](agents/iris/status.py) are small enough to read together.
 
