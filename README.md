@@ -168,7 +168,7 @@ In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-s
 
 A useful first contribution is a pair of small diffs. Show a defect Iris should catch and a nearby valid change it should leave alone. Add both to [the evaluation cases](evals/cases.py), then implement the smallest rule that distinguishes them in [the analyzers](agents/iris/analyzers/).
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow. For security issues, follow the [private reporting process](SECURITY.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow. Coding agents (Codex, Claude Code, Cursor…) should start with [AGENTS.md](AGENTS.md), which lists the invariants a change must never weaken. For security issues, follow the [private reporting process](SECURITY.md).
 
 ## License
 
