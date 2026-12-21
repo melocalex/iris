@@ -1,14 +1,34 @@
-"""Real Python AST analyzer for Stage 0 preflight checks (zero LLM cost)."""
+"""Real Python AST analyzer for Stage 0 preflight checks (zero LLM cost).
+
+Handles partial/indented diff hunks cleanly: tries direct `ast.parse`, then `textwrap.dedent`,
+then wrapping in `if True:` for mixed-indent fragments. If parsing still fails, masks comments,
+string literals, and multiline docstrings before running fallback regexes (never fails open with `[]`).
+"""
 from __future__ import annotations
 
 import ast
+import io
 import re
+import textwrap
+import tokenize
 
 _PII_NAME_RE = re.compile(
     r"\b(?:password|passwd|secret|api_key|token|pan|card_number|cvv|ssn|cpf|cnpj|pin_block|authorization)\b",
     re.I,
 )
 _HTTP_FUNCS = frozenset({"get", "post", "put", "patch", "delete", "request", "urlopen"})
+
+# Fail-closed fallback regexes used only when even dedent/wrap cannot parse the diff fragment.
+_FALLBACK_VERIFY_FALSE_RE = re.compile(r"\bverify\s*=\s*False\b")
+_FALLBACK_SHELL_TRUE_RE = re.compile(r"\bshell\s*=\s*True\b")
+_FALLBACK_EVAL_EXEC_RE = re.compile(r"(?<!\.)\b(?:eval|exec)\s*\(")
+_FALLBACK_WHILE_TRUE_RE = re.compile(r"^\s*while\s+True\s*:")
+_FALLBACK_LOOP_EXIT_RE = re.compile(r"\b(?:break|return|raise|sleep)\b")
+_FALLBACK_LOG_PII_RE = re.compile(
+    r"\b(?:logger|logging|log|print)\s*(?:\.\s*(?:info|warn|warning|error|debug|exception|critical))?\s*\([^\n]*"
+    r"\b(?:password|passwd|secret|api_key|token|pan|card_number|cvv|ssn|cpf|cnpj|pin_block|authorization)\b",
+    re.I,
+)
 
 
 def _has_sleep_break_or_return(loop: ast.While) -> bool:
@@ -23,54 +43,222 @@ def _has_sleep_break_or_return(loop: ast.While) -> bool:
     return False
 
 
-def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = None) -> list[dict[str, object]]:
-    """Parse Python with stdlib `ast` and emit objective security/reliability findings."""
+def _mask_strings_and_comments_stateful(source: str) -> list[str]:
+    """Stateful fallback masker when `tokenize` hits an unterminated string/triple-quote."""
+    lines: list[str] = []
+    triple: str | None = None
+    for raw in source.splitlines():
+        out: list[str] = []
+        i, n = 0, len(raw)
+        quote: str | None = None
+        while i < n:
+            ch = raw[i]
+            if triple is not None:
+                if raw.startswith(triple, i):
+                    i += 3
+                    triple = None
+                else:
+                    i += 1
+                continue
+            if quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if raw.startswith(('"""', "'''"), i):
+                triple = raw[i : i + 3]
+                out.append('""')
+                i += 3
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                out.append('""')
+                i += 1
+                continue
+            if ch == "#":
+                break
+            out.append(ch)
+            i += 1
+        lines.append("".join(out))
+    return lines
+
+
+def _code_only_lines(source: str) -> list[str]:
+    """Return per-line source with comments, strings, and multiline docstrings blanked out."""
+    lines = source.splitlines()
+    masked = [list(ln) for ln in lines]
     try:
-        tree = tree or ast.parse(source, filename=path)
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING):
+                continue
+            srow, scol = tok.start
+            erow, ecol = tok.end
+            for r in range(srow - 1, min(erow, len(masked))):
+                c_start = scol if r == srow - 1 else 0
+                c_end = ecol if r == erow - 1 else len(masked[r])
+                for c in range(c_start, min(c_end, len(masked[r]))):
+                    masked[r][c] = " "
+        return ["".join(row) for row in masked]
+    except (tokenize.TokenError, IndentationError):
+        return _mask_strings_and_comments_stateful(source)
+
+
+def _parse_python_snippet(path: str, source: str) -> tuple[ast.Module, str, int] | None:
+    """Return `(tree, parsed_source, line_offset)` for full files or indented diff hunks."""
+    try:
+        return ast.parse(source, filename=path), source, 0
     except SyntaxError:
-        return []
+        pass
+
+    dedented = textwrap.dedent(source)
+    try:
+        return ast.parse(dedented, filename=path), dedented, 0
+    except SyntaxError:
+        pass
+
+    wrapped = "if True:\n" + textwrap.indent(dedented, "    ")
+    try:
+        return ast.parse(wrapped, filename=path), wrapped, 1
+    except SyntaxError:
+        pass
+
+    # Mixed-indentation hunks concatenated together: normalize each non-empty line to 4 spaces inside `if True:`.
+    normalized = "if True:\n" + "\n".join(
+        f"    {ln.lstrip()}" if ln.strip() else ""
+        for ln in source.splitlines()
+    )
+    try:
+        return ast.parse(normalized, filename=path), normalized, 1
+    except SyntaxError:
+        return None
+
+
+def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
+    """Fail-closed scan on unparseable fragments (ignores comments, strings, and docstrings)."""
+    code_lines = _code_only_lines(source)
+    code_blob = "\n".join(code_lines)
+    has_loop_exit = bool(_FALLBACK_LOOP_EXIT_RE.search(code_blob))
+    findings: list[dict[str, object]] = [
+        {
+            "severity": "suggestion",
+            "category": "pattern",
+            "path": path,
+            "coverage_gap": True,
+            "message": "Partial Python fragment could not be parsed by AST; security checks fell back to line scanning.",
+        }
+    ]
+    seen: set[str] = set()
+    for lineno, code in enumerate(code_lines, start=1):
+        if not code.strip():
+            continue
+        if "verify" not in seen and _FALLBACK_VERIFY_FALSE_RE.search(code):
+            seen.add("verify")
+            findings.append({
+                "severity": "blocker",
+                "category": "security",
+                "path": path,
+                "line": lineno,
+                "end_line": lineno,
+                "message": "TLS certificate verification disabled (`verify=False`).",
+            })
+        if "shell" not in seen and _FALLBACK_SHELL_TRUE_RE.search(code):
+            seen.add("shell")
+            findings.append({
+                "severity": "fix",
+                "category": "security",
+                "path": path,
+                "line": lineno,
+                "end_line": lineno,
+                "message": "`shell=True` increases command-injection surface; pass an argument list instead.",
+            })
+        if "eval" not in seen and _FALLBACK_EVAL_EXEC_RE.search(code):
+            seen.add("eval")
+            findings.append({
+                "severity": "blocker",
+                "category": "security",
+                "path": path,
+                "line": lineno,
+                "end_line": lineno,
+                "message": "Dynamic code execution via `eval()`/`exec()`.",
+            })
+        if "while" not in seen and _FALLBACK_WHILE_TRUE_RE.search(code) and not has_loop_exit:
+            seen.add("while")
+            findings.append({
+                "severity": "fix",
+                "category": "scale",
+                "path": path,
+                "line": lineno,
+                "end_line": lineno,
+                "message": "Possible unbounded `while True:` loop (AST parse fell back to line scan; verify exit/backoff).",
+            })
+        if "pii" not in seen and _FALLBACK_LOG_PII_RE.search(code):
+            seen.add("pii")
+            findings.append({
+                "severity": "blocker",
+                "category": "security",
+                "path": path,
+                "line": lineno,
+                "end_line": lineno,
+                "message": "Possible secret/PII identifier logged.",
+            })
+    return findings
+
+
+def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = None) -> list[dict[str, object]]:
+    """Parse Python with stdlib `ast` (with hunk dedent/wrap + string-aware regex fallback)."""
+    if tree is not None:
+        parsed_src, line_offset = source, 0
+    else:
+        if not (source or "").strip():
+            return []
+        parsed = _parse_python_snippet(path, source)
+        if parsed is None:
+            return _fallback_regex_scan(path, source)
+        tree, parsed_src, line_offset = parsed
 
     findings: list[dict[str, object]] = []
     for node in ast.walk(tree):
+        lineno = max(1, getattr(node, "lineno", 1) - line_offset)
+        raw_end = getattr(node, "end_lineno", None)
+        end_lineno = max(lineno, raw_end - line_offset) if isinstance(raw_end, int) else None
         if isinstance(node, ast.Call):
             fn = node.func
             name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
             kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
 
-            # TLS verification disabled
             if "verify" in kw_map and isinstance(kw_map["verify"], ast.Constant) and kw_map["verify"].value is False:
                 findings.append({
                     "severity": "blocker",
                     "category": "security",
                     "path": path,
-                    "line": node.lineno,
-                    "end_line": node.end_lineno,
+                    "line": lineno,
+                    "end_line": end_lineno,
                     "message": "TLS certificate verification disabled (`verify=False`).",
                 })
 
-            # subprocess shell=True
             if "shell" in kw_map and isinstance(kw_map["shell"], ast.Constant) and kw_map["shell"].value is True:
                 findings.append({
                     "severity": "fix",
                     "category": "security",
                     "path": path,
-                    "line": node.lineno,
-                    "end_line": node.end_lineno,
+                    "line": lineno,
+                    "end_line": end_lineno,
                     "message": "`shell=True` increases command-injection surface; pass an argument list instead.",
                 })
 
-            # Dangerous dynamic execution
             if isinstance(fn, ast.Name) and fn.id in ("eval", "exec"):
                 findings.append({
                     "severity": "blocker",
                     "category": "security",
                     "path": path,
-                    "line": node.lineno,
-                    "end_line": node.end_lineno,
+                    "line": lineno,
+                    "end_line": end_lineno,
                     "message": f"Dynamic code execution via `{fn.id}()`.",
                 })
 
-            # HTTP call without timeout
             if isinstance(fn, ast.Attribute) and fn.attr in _HTTP_FUNCS:
                 owner = fn.value.id if isinstance(fn.value, ast.Name) else ""
                 if owner in ("requests", "httpx", "urllib", "request") and "timeout" not in kw_map:
@@ -78,22 +266,21 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
                         "severity": "fix",
                         "category": "scale",
                         "path": path,
-                        "line": node.lineno,
-                        "end_line": node.end_lineno,
+                        "line": lineno,
+                        "end_line": end_lineno,
                         "message": f"`{owner}.{fn.attr}()` called without an explicit timeout.",
                     })
 
-            # PII / secret variable names passed to logger/print
             if name in ("info", "warn", "warning", "error", "debug", "exception", "critical", "print"):
                 for arg in node.args:
-                    segment = ast.get_source_segment(source, arg) or ""
+                    segment = ast.get_source_segment(parsed_src, arg) or ""
                     if _PII_NAME_RE.search(segment):
                         findings.append({
                             "severity": "blocker",
                             "category": "security",
                             "path": path,
-                            "line": node.lineno,
-                            "end_line": node.end_lineno,
+                            "line": lineno,
+                            "end_line": end_lineno,
                             "message": f"Possible secret/PII identifier logged in `{name}()`: `{segment[:60]}`.",
                         })
                         break
@@ -103,8 +290,8 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
                 "severity": "suggestion",
                 "category": "pattern",
                 "path": path,
-                "line": node.lineno,
-                "end_line": node.end_lineno,
+                "line": lineno,
+                "end_line": end_lineno,
                 "message": "Bare `except:` swallows KeyboardInterrupt and SystemExit; catch specific exceptions.",
             })
 
@@ -114,8 +301,8 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
                     "severity": "blocker",
                     "category": "scale",
                     "path": path,
-                    "line": node.lineno,
-                    "end_line": node.end_lineno,
+                    "line": lineno,
+                    "end_line": end_lineno,
                     "message": "Unbounded `while True:` loop with no break, return, raise, or sleep/backoff.",
                 })
 
