@@ -1,0 +1,62 @@
+slug: iris
+env: dev                      # dev | staging | prod (prod enforces fail-closed boot checks)
+language: auto                # auto = match user/repo language | en | pt-BR | es | ...
+voice: default                # default (calm, sharp) | spicy (opt-in witty)
+org: your-github-org
+watched_repos:
+  - your-github-org/your-api
+  - your-github-org/your-web
+default_base_branch: main
+safe_link_hosts:
+  - github.com
+mention_scope: operator       # operator | team | all (all requires public_profile in prod)
+operator_ids:
+  - "YOUR_OPERATOR_ID"
+release_logins: []            # Extra GitHub logins allowed to run `@iris release <sha>: <reason>`
+retention_days: 0             # 0 = disabled; >0 prunes ephemeral history older than N days
+
+llm:
+  provider: anthropic         # anthropic | openrouter | fake
+  model: claude-sonnet-4-5
+  review_model: claude-sonnet-4-5
+  effort: medium
+  review_effort: high
+  max_tool_steps: 8
+  max_output_tokens: 60000
+  turn_token_cap: 2000000
+  data_collection: deny       # Always 'deny' in prod
+
+review:
+  post_reviews: false         # true = publish review directly on GitHub PR
+  post_status: false          # true = publish `iris/review` commit status
+  review_drafts: false
+  post_merge: true            # Review PRs merged before review completed
+  require_approval_dm: false
+  engine: native              # native | ocr (Open Code Review on sanitized snapshots)
+  enable_claude_cli: true     # Disabled automatically when env starts with 'prod'
+
+updates:
+  ocr: true
+  claude: true
+  ocr_soak_days: 3
+  ocr_max_failures: 3
+
+budget:
+  day_usd: 5.0
+  person_day_usd: 1.0
+  max_turns_person_day: 150
+  audit_day_count: 10
+  audit_per_head: 1
+  audit_max_usd: 10.0
+
+health:
+  enabled: true
+  host: 127.0.0.1
+  port: 9108
+
+logging:
+  level: INFO
+  json: true
+  file: store/iris.jsonl
+  max_bytes: 10485760
+  backup_count: 5

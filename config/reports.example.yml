@@ -1,0 +1,9 @@
+# Example declarative report schedule — copy to config/reports.yml
+reports:
+  - name: weekly_pr_health
+    title: Weekly PR Review Health
+    aggregator: core.reports:pr_health_aggregator
+    schedule: "0 9 * * 1"
+    language: auto
+    commentary_enabled: false
+    channel: ""

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "iris-harness": {
+      "command": "python3",
+      "args": ["-m", "core.mcp_server"],
+      "env": {
+        "PYTHONPATH": "."
+      }
+    }
+  }
+}

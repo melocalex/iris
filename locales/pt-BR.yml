@@ -1,0 +1,5 @@
+# Portuguese (Brazil) locale guardrails for core/voice.py
+tics:
+  corporate_opener: "\\b(ótima pergunta|excelente ponto|em que posso ajudar)\\b"
+claims:
+  approved_pr: "(?<!não )\\b(aprovei|dispensei)\\b"

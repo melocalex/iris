@@ -1,0 +1,200 @@
+"""GitHub App client using `openssl` CLI for RS256 JWT signing (zero crypto Python dependencies).
+
+Read-first by design. Exposes PR commenting, review posting, issue creation, commit statuses,
+and release PR opening — intentionally exposes NO merge method.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from . import secrets, shield
+
+GITHUB_API = "https://api.github.com"
+
+READ_ONLY_PERMS = {"metadata": "read", "contents": "read", "pull_requests": "read"}
+READ_CI_PERMS = {**READ_ONLY_PERMS, "actions": "read", "checks": "read", "statuses": "read"}
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def sign_app_jwt(app_id: str, pem_path: str | Path) -> str:
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
+    payload = _b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}).encode("utf-8"))
+    signing_input = f"{header}.{payload}".encode("ascii")
+    proc = subprocess.run(
+        ["openssl", "dgst", "-sha256", "-sign", str(pem_path)],
+        input=signing_input,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"openssl RS256 sign failed: {proc.stderr.decode('utf-8', 'ignore')[:200]}")
+    return f"{header}.{payload}.{_b64url(proc.stdout)}"
+
+
+def _sanitize_payload(data: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if k in ("body", "title", "message") and isinstance(v, str):
+            out[k] = shield.sanitize_output(v, "github")
+        elif k == "comments" and isinstance(v, list):
+            cleaned = []
+            for item in v:
+                if isinstance(item, dict) and isinstance(item.get("body"), str):
+                    cleaned.append({**item, "body": shield.sanitize_output(item["body"], "github")})
+                else:
+                    cleaned.append(item)
+            out[k] = cleaned
+        else:
+            out[k] = v
+    return out
+
+
+class GitHubApp:
+    """Least-privilege GitHub App REST/GraphQL client (never merges PRs)."""
+
+    def __init__(
+        self,
+        app_id: str | None = None,
+        installation_id: str | None = None,
+        pem_path: str | Path | None = None,
+        *,
+        user_agent: str = "iris-agent/0.1",
+        permissions: dict[str, str] | None = None,
+    ) -> None:
+        self.app_id = app_id or secrets.get_secret("GITHUB_APP_ID", required=True)
+        self.installation_id = installation_id or secrets.get_secret("GITHUB_APP_INSTALLATION_ID", required=True)
+        self.pem_path = Path(pem_path or secrets.get_secret("GITHUB_APP_PRIVATE_KEY_PATH", required=True))
+        self.user_agent = user_agent
+        self.permissions = permissions
+        self._cached_token: str = ""
+        self._token_expires_at: float = 0.0
+
+    def token(self) -> str:
+        if self._cached_token and time.time() < self._token_expires_at - 120:
+            return self._cached_token
+        jwt = sign_app_jwt(self.app_id, self.pem_path)
+        body = json.dumps({"permissions": self.permissions}).encode("utf-8") if self.permissions else b"{}"
+        req = urllib.request.Request(
+            f"{GITHUB_API}/app/installations/{self.installation_id}/access_tokens",
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {jwt}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": self.user_agent,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self._cached_token = data["token"]
+        self._token_expires_at = time.time() + 3300
+        return self._cached_token
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        data: dict[str, Any] | None = None,
+        *,
+        accept: str = "application/vnd.github+json",
+    ) -> Any:
+        payload = _sanitize_payload(data) if data is not None and method != "GET" else data
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"{GITHUB_API}{path}",
+            data=body,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self.token()}",
+                "Accept": accept,
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": self.user_agent,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read()
+                if accept == "application/vnd.github+json":
+                    return json.loads(raw) if raw else None
+                return raw.decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            err_snippet = secrets.redact(exc.read().decode("utf-8", "ignore")[:240])
+            raise RuntimeError(f"GitHub API HTTP {exc.code}: {err_snippet}") from exc
+
+    def get_pr(self, repo: str, number: int) -> dict[str, Any]:
+        return self.request("GET", f"/repos/{repo}/pulls/{number}")
+
+    def list_open_prs(self, repo: str, *, per_page: int = 30) -> list[dict[str, Any]]:
+        return self.request("GET", f"/repos/{repo}/pulls?state=open&per_page={per_page}") or []
+
+    def get_pr_diff(self, repo: str, number: int) -> str:
+        return self.request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.v3.diff")
+
+    def get_pr_files(self, repo: str, number: int, *, per_page: int = 100) -> list[dict[str, Any]]:
+        return self.request("GET", f"/repos/{repo}/pulls/{number}/files?per_page={per_page}") or []
+
+    def get_pr_commits(self, repo: str, number: int, *, per_page: int = 100) -> list[dict[str, Any]]:
+        return self.request("GET", f"/repos/{repo}/pulls/{number}/commits?per_page={per_page}") or []
+
+    def get_checks(self, repo: str, ref: str) -> list[dict[str, Any]]:
+        data = self.request("GET", f"/repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}/check-runs")
+        return (data or {}).get("check_runs", [])
+
+    def post_review(
+        self,
+        repo: str,
+        number: int,
+        *,
+        commit_id: str,
+        event: str,
+        body: str,
+        comments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        if event not in ("APPROVE", "REQUEST_CHANGES", "COMMENT"):
+            raise ValueError(f"Invalid review event: {event!r}")
+        payload: dict[str, Any] = {"commit_id": commit_id, "event": event, "body": body}
+        if comments:
+            payload["comments"] = comments
+        return self.request("POST", f"/repos/{repo}/pulls/{number}/reviews", payload)
+
+    def set_commit_status(
+        self,
+        repo: str,
+        sha: str,
+        *,
+        context: str,
+        state: str,
+        description: str,
+        target_url: str = "",
+    ) -> dict[str, Any]:
+        if state not in ("pending", "success", "failure", "error"):
+            raise ValueError(f"Invalid commit status state: {state!r}")
+        payload: dict[str, Any] = {
+            "context": context,
+            "state": state,
+            "description": description[:140],
+        }
+        if target_url:
+            payload["target_url"] = target_url
+        return self.request("POST", f"/repos/{repo}/statuses/{sha}", payload)
+
+    def create_issue(self, repo: str, *, title: str, body: str, labels: list[str] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"title": title, "body": body}
+        if labels:
+            payload["labels"] = labels
+        return self.request("POST", f"/repos/{repo}/issues", payload)
+
+    def open_release_pr(self, repo: str, *, head: str, base: str, title: str, body: str) -> dict[str, Any]:
+        return self.request("POST", f"/repos/{repo}/pulls", {"head": head, "base": base, "title": title, "body": body})

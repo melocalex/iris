@@ -1,0 +1,8 @@
+# Optional custom Stage 0 rules — copy to config/preflight.yml
+rules:
+  - id: no-console-debug
+    path_regex: "\\.(ts|tsx|js)$"
+    pattern: "\\bconsole\\.debug\\("
+    severity: suggestion
+    category: pattern
+    message: "Remove leftover `console.debug()` before merge."

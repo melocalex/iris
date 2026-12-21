@@ -1,0 +1,41 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+config/iris.yml
+config/roster.yml
+config/loki-rules.yml
+config/reports.yml
+config/preflight.yml
+!config/*.example.yml
+
+# Runtime state & logs
+store/
+*.db
+*.db-wal
+*.db-shm
+*.bak-*
+logs/
+*.log
+tmp/
+clones/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

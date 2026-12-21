@@ -1,0 +1,11 @@
+# Example team roster — copy to config/roster.yml (gitignored)
+people:
+  alice:
+    name: Alice
+    role: Tech Lead
+    github: alice-dev
+    slack_id: ""
+    discord_id: ""
+    telegram_id: ""
+    mentoring: false
+    external: false

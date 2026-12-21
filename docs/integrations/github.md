@@ -1,0 +1,51 @@
+# GitHub Integration
+
+## 1. Create a Dedicated GitHub App
+Never give Iris a personal access token (PAT). Create a dedicated GitHub App owned by your account or org.
+
+### Minimum Repository Permissions
+| Permission | Access | Needed for |
+| --- | --- | --- |
+| Metadata | Read | Required by GitHub |
+| Contents | Read | Reading files, cloning via short-lived tokens |
+| Pull requests | Read & Write | Diffs, reviews, opening promotion PRs (Iris has **no** merge method) |
+| Checks | Read | Reading CI check results |
+| Actions | Read | Reading workflow run failure details |
+| Commit statuses | Write | Publishing `iris/review` status gate (optional) |
+| Issues | Read & Write | Reading/creating issues (optional) |
+
+### Authentication (Zero Python Crypto Deps)
+`core/github_app.py` signs RS256 JWTs using the `openssl` CLI and caches short-lived installation tokens:
+- `GITHUB_APP_ID`
+- `GITHUB_APP_INSTALLATION_ID`
+- `GITHUB_APP_PRIVATE_KEY_PATH` (mode `0600`, or systemd credential)
+
+## 2. Optional Required Status Ruleset (`iris/review`)
+Lock the required check to your App's `integration_id` so no user or other app can spoof it:
+```bash
+APP_ID=$(gh api /apps/<your-app-slug> --jq .id)
+gh api -X POST "repos/<org>/<repo>/rulesets" --input - <<JSON
+{
+  "name": "iris-review",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [{
+    "type": "required_status_checks",
+    "parameters": {
+      "required_status_checks": [{"context": "iris/review", "integration_id": ${APP_ID}}]
+    }
+  }]
+}
+JSON
+```
+
+## 3. Emergency Release Command
+Authorized logins (`release_logins` in `config/iris.yml`) can comment on a blocked PR:
+```text
+@iris release abc1234: hotfix verified by on-call
+```
+Enforced rules (`agents/iris/status.py`):
+- PR authors (including human authors behind app-opened PRs) **cannot** release their own PRs.
+- Commit SHA prefix (>= 7 hex chars) must match the current head.
+- Comments edited by anyone other than the original author are rejected.

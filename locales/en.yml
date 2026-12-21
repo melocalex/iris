@@ -1,0 +1,5 @@
+# English locale guardrails for core/voice.py
+tics:
+  corporate_opener: "\\b(great question|excellent point|happy to help)\\b"
+claims:
+  approved_pr: "(?<!not )(?<!never )\\b(i approved|i dismissed)\\b"

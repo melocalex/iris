@@ -1,0 +1,18 @@
+# Allowlist-style .dockerignore: only copy runtime files into the image
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!core/
+!agents/
+!locales/
+!openbot/
+!config/*.example.yml
+
+# Never copy secrets, caches, or tests
+**/__pycache__
+**/*.pyc
+**/.env*
+**/secrets/
+**/*.pem
+**/*.db

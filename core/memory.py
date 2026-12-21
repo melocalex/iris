@@ -1,0 +1,231 @@
+"""Visibility-scoped memory API backed by SQLite."""
+from __future__ import annotations
+
+import datetime
+import json
+import sqlite3
+import uuid
+from typing import Any
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _today_prefix() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+class Memory:
+    """Deterministic memory store: append-only events, notes, commitments, PR feedback, and spend."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def event(
+        self,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        actor: str | None = None,
+        source_type: str | None = None,
+        dedup_key: str | None = None,
+        sensitivity: str = "normal",
+    ) -> str | None:
+        eid = uuid.uuid4().hex
+        raw = json.dumps(payload or {}, ensure_ascii=False)
+        try:
+            self.conn.execute(
+                "INSERT INTO events (id, ts, kind, actor, source_type, dedup_key, sensitivity, payload) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (eid, _utc_now(), kind, actor, source_type, dedup_key, sensitivity, raw),
+            )
+            self.conn.commit()
+            return eid
+        except sqlite3.IntegrityError:
+            return None
+
+    def latest_event(self, kind: str) -> tuple[str | None, dict[str, Any]]:
+        row = self.conn.execute(
+            "SELECT ts, payload FROM events WHERE kind = ? ORDER BY rowid DESC LIMIT 1", (kind,)
+        ).fetchone()
+        return (row[0], json.loads(row[1] or "{}")) if row else (None, {})
+
+    def has_dedup(self, dedup_key: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM events WHERE dedup_key = ? LIMIT 1", (dedup_key,)
+        ).fetchone()
+        return row is not None
+
+    def remember(
+        self,
+        owner: str,
+        body: str,
+        *,
+        scope: str = "team",
+        kind: str = "note",
+        subject: str = "",
+        sensitivity: str = "normal",
+    ) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO notes (ts, owner, scope, kind, subject, body, sensitivity) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_utc_now(), owner, scope, kind, subject, body, sensitivity),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def recall(
+        self,
+        requester: str,
+        *,
+        query: str = "",
+        is_operator: bool = False,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Visibility-scoped note recall: private notes are visible only to their owner (or operator)."""
+        params: list[Any] = []
+        clauses = ["sensitivity = 'normal'"]
+        if not is_operator:
+            clauses.append("(scope = 'team' OR owner = ?)")
+            params.append(requester)
+        if query:
+            clauses.append("(body LIKE ? OR subject LIKE ?)")
+            like = f"%{query}%"
+            params.extend([like, like])
+        params.append(max(1, min(limit, 100)))
+        sql = f"SELECT id, ts, owner, scope, kind, subject, body FROM notes WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?"
+        rows = self.conn.execute(sql, params).fetchall()
+        return [
+            {"id": r[0], "ts": r[1], "owner": r[2], "scope": r[3], "kind": r[4], "subject": r[5], "body": r[6]}
+            for r in rows
+        ]
+
+    def record_interaction(
+        self,
+        *,
+        channel: str,
+        summary: str,
+        person_id: str | None = None,
+        message_ref: str | None = None,
+        repo: str | None = None,
+        pr_number: int | None = None,
+    ) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO interactions (ts, channel, message_ref, person_id, repo, pr_number, summary) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_utc_now(), channel, message_ref, person_id, repo, pr_number, summary[:4000]),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def record_feedback(self, interaction_id: int, person_id: str, verdict: str, note: str = "") -> None:
+        if verdict not in ("useful", "noise"):
+            raise ValueError(f"Invalid verdict: {verdict!r}")
+        self.conn.execute(
+            "INSERT INTO responses (ts, interaction_id, person_id, verdict, note) VALUES (?, ?, ?, ?, ?)",
+            (_utc_now(), interaction_id, person_id, verdict, note[:500]),
+        )
+        self.conn.commit()
+
+    def record_usage(
+        self,
+        *,
+        origin: str,
+        provider: str,
+        model: str,
+        input_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_usd: float = 0.0,
+        person_id: str | None = None,
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO llm_usage (ts, person_id, origin, provider, model, input_tokens, "
+            "cache_write_tokens, cache_read_tokens, output_tokens, cost_usd) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                _utc_now(),
+                person_id,
+                origin,
+                provider,
+                model,
+                input_tokens,
+                cache_write_tokens,
+                cache_read_tokens,
+                output_tokens,
+                float(cost_usd),
+            ),
+        )
+        self.conn.commit()
+
+    def spend_today_usd(self, *, person_id: str | None = None, exclude_origins: tuple[str, ...] = ("audit",)) -> float:
+        cutoff = _today_prefix()
+        params: list[Any] = [cutoff]
+        clauses = ["ts >= ?"]
+        if person_id is not None:
+            clauses.append("person_id = ?")
+            params.append(person_id)
+        if exclude_origins:
+            placeholders = ",".join("?" for _ in exclude_origins)
+            clauses.append(f"origin NOT IN ({placeholders})")
+            params.extend(exclude_origins)
+        row = self.conn.execute(
+            f"SELECT COALESCE(SUM(cost_usd), 0.0) FROM llm_usage WHERE {' AND '.join(clauses)}", params
+        ).fetchone()
+        return float(row[0]) if row else 0.0
+
+    def set_state(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO runtime_state (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, _utc_now()),
+        )
+        self.conn.commit()
+
+    def get_state(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM runtime_state WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def record_findings(self, repo: str, pr_number: int, head_sha: str, findings: list[dict[str, Any]]) -> None:
+        now = _utc_now()
+        self.conn.executemany(
+            "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
+            [
+                (
+                    now,
+                    repo,
+                    pr_number,
+                    head_sha,
+                    f.get("id", f"F{i + 1}"),
+                    f.get("severity", "fix"),
+                    f.get("category", "pattern"),
+                    f.get("path"),
+                    f.get("line"),
+                    str(f.get("claim", ""))[:500],
+                )
+                for i, f in enumerate(findings)
+            ],
+        )
+        self.conn.commit()
+
+    def prior_findings(self, repo: str, pr_number: int, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT finding_key, head_sha, severity, category, path, line, claim, status "
+            "FROM review_findings WHERE repo = ? AND pr_number = ? ORDER BY id DESC LIMIT ?",
+            (repo, pr_number, limit),
+        ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "head_sha": r[1],
+                "severity": r[2],
+                "category": r[3],
+                "path": r[4],
+                "line": r[5],
+                "claim": r[6],
+                "status": r[7],
+            }
+            for r in rows
+        ]

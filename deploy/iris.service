@@ -1,0 +1,23 @@
+[Unit]
+Description=Iris code reviewer and agent harness
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/iris
+ExecStart=%h/iris/.venv/bin/python -m agents.iris --config config/iris.yml
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/iris/store %h/iris/tmp %h/iris/clones
+
+# Encrypted credentials via systemd (`systemd-creds encrypt`):
+# LoadCredentialEncrypted=IRIS_ANTHROPIC_API_KEY:%h/iris/secrets/anthropic.cred
+# LoadCredentialEncrypted=GITHUB_APP_PRIVATE_KEY:%h/iris/secrets/github-app.pem.cred
+
+[Install]
+WantedBy=default.target
