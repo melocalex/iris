@@ -10,9 +10,13 @@ _PII_LOG_RE = re.compile(
 )
 _STATUS_PROP_RE = re.compile(r"\b(?:status|state)\s*:", re.I)
 _ZERO_DEFAULT = r"\s*(?:\?\?|\|\|)\s*0(?:\.0+)?(?![\w.])"
+# Bounded tokens allowed between a monetary identifier and its `?? 0` / `|| 0` fallback: sub-properties
+# (`fee?.cents`), a non-null `!`, an `as <type>` cast, or closing parens (`Number(x.amount) || 0`).
+# Kept to a few tokens so arbitrary expressions (the old 40-char span) cannot match again.
+_MONEY_SUFFIX = r"(?:\??\.[A-Za-z_$][\w$]*|!|\s+as\s+[A-Za-z_$][\w$.]*(?:\[\])?|\s*\)){0,4}"
 _MONEY_FALLBACK_RE = re.compile(
     r"\b(?:amount|price|fee|tax|balance|netAmount|grossAmount|totalAmount|"
-    r"(?:order|invoice|checkout|cart|payment|charge)\??\.total)\b" + _ZERO_DEFAULT, re.I,
+    r"(?:order|invoice|checkout|cart|payment|charge)\??\.total)\b" + _MONEY_SUFFIX + _ZERO_DEFAULT, re.I,
 )
 _TOTAL_DEFAULT = re.compile(r"\btotal\b" + _ZERO_DEFAULT, re.I)
 

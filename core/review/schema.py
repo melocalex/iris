@@ -105,6 +105,21 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
     return out
 
 
+def _evidence_in_patch(patch: Any, line: int | None, evidence: str) -> bool:
+    """True when a blocker's evidence is a line this PR changed at `line`.
+
+    Either the added line at `line`, or a line the PR deleted right at that spot (deletions sit
+    before RIGHT-side line `line`, or just after line `line - 1`), so removing an auth check, a
+    timeout or a rate limit can still be blocked with verifiable evidence.
+    """
+    if patch is None or line is None or not evidence:
+        return False
+    if line in patch.added and patch.lines.get(line, "").strip() == evidence:
+        return True
+    deleted = patch.removed.get(line, []) + patch.removed.get(line + 1, [])
+    return any(text.strip() == evidence for text in deleted)
+
+
 def validate_review_dict(
     raw: dict[str, Any],
     *,
@@ -164,11 +179,8 @@ def validate_review_dict(
             # A blocker must point at a concrete `file:line` inside this PR.
             sev = "fix"
 
-        if sev == "blocker" and patches is not None:
-            patch = patches.get(path)
-            source = patch.lines.get(line, "").strip() if patch and line in patch.added else ""
-            if not source or source != evidence:
-                sev, cat = "fix", "unproven"
+        if sev == "blocker" and patches is not None and not _evidence_in_patch(patches.get(path), line, evidence):
+            sev, cat = "fix", "unproven"
 
         dedup_key = (cat, path or "", line)
         kept = model_findings.get(dedup_key)

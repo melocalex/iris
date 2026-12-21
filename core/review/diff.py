@@ -10,6 +10,8 @@ class Patch:
     lines: dict[int, str] = field(default_factory=dict)
     added: set[int] = field(default_factory=set)
     removed_at: set[int] = field(default_factory=set)
+    # Text of deleted lines, keyed by the RIGHT-side line the deletion sits before.
+    removed: dict[int, list[str]] = field(default_factory=dict)
 
 
 def git_path(header: str) -> str | None:
@@ -46,4 +48,5 @@ def parse_patches(diff: str) -> dict[str, Patch]:
                     number += 1
                 elif raw.startswith("-"):
                     current.removed_at.add(number)
+                    current.removed.setdefault(number, []).append(raw[1:].rstrip("\r"))
     return patches

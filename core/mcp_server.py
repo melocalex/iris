@@ -54,7 +54,9 @@ def handle_tool_call(
             touched_files=touched or None,
             stage0_alerts=alerts,
             diff_truncated=truncated,
-            diff=str(arguments.get("diff") or ""),
+            # No diff means nothing to verify evidence against: keep None so blockers are not all
+            # downgraded as "not in the diff" (an empty string would parse as a diff with no lines).
+            diff=str(arguments["diff"]) if arguments.get("diff") else None,
             coverage_gaps=gaps,
         )
         return {

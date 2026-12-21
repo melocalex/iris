@@ -95,7 +95,10 @@ def run_watch_sweep(
                 if state == "success" and any(
                     str(c.get("conclusion")).lower() not in ("success", "neutral", "skipped") for c in checks
                 ):
-                    raise RuntimeError("Refusing to replay success after CI changed")
+                    # A PR-level block, not an outage: withhold the green status and look again next
+                    # sweep (CI may go green, or a new commit triggers a fresh review). Raising here
+                    # would fail the whole sweep and keep /readyz unhealthy until the PR changes.
+                    return {**receipt, "status_withheld": "ci_changed"}
                 publish_status(repo, head_sha, status.STATUS_CONTEXT, state, description)
                 prompt = finish_review(
                     Memory(wconn), receipt, shield.disarm_title(str(pr.get("title") or ""))
@@ -126,10 +129,27 @@ def run_watch_sweep(
             wconn.close()
 
     results: list[dict[str, Any]] = []
+    errors: list[Exception] = []
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
         futs = [pool.submit(_worker, job) for job in jobs]
         for fut in as_completed(futs):
-            result = fut.result()
+            # One PR's failure must not drop the results (and metrics) of the others in the sweep.
+            try:
+                result = fut.result()
+            except Exception as exc:  # noqa: BLE001 - collected and re-raised below
+                errors.append(exc)
+                continue
             if result is not None:
                 results.append(result)
+    if errors:
+        raise WatchSweepError(results, errors)
     return results
+
+
+class WatchSweepError(RuntimeError):
+    """Some PRs in a sweep failed; `results` still holds every PR that completed."""
+
+    def __init__(self, results: list[dict[str, Any]], errors: list[Exception]) -> None:
+        self.results = results
+        self.errors = errors
+        super().__init__("; ".join(f"{type(e).__name__}: {e}" for e in errors))

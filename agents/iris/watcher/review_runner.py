@@ -168,7 +168,9 @@ def execute_pr_review(
     display = copy(validated)
     display.findings = visible
     if hidden:
-        display.summary = f"{hidden} repeated advisory finding(s) hidden by local operator feedback."
+        # Append, never replace: the summary may describe a real blocker that is still shown.
+        note = f"{hidden} repeated advisory finding(s) hidden by local operator feedback."
+        display.summary = f"{validated.summary}\n\n{note}" if validated.summary else note
     markdown = review.render_github_review(display, body_findings=body_only)
 
 
@@ -242,7 +244,8 @@ def execute_pr_review(
             source_type="github:review",
             dedup_key=f"ready:{repo}#{pr_num}:{head_sha}",
         )
-        state, desc = status.status_for_verdict(validated.verdict, summary=display.summary)
+        # The commit status describes the verdict itself, not the hidden-advisory note.
+        state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
         set_status_fn(repo, head_sha, status.STATUS_CONTEXT, state, desc)
 
     approval_msg = finish_review(mem, receipt, title)

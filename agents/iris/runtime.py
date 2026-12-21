@@ -9,7 +9,7 @@ from core import db, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
 from .review_engines import LLMEngine, build_engines
-from .watcher import run_watch_sweep
+from .watcher import WatchSweepError, run_watch_sweep
 from .watcher.usage import MeteredAdapter
 from .watcher.routing import configured_router
 
@@ -69,6 +69,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
     failures = []
     for repo in dict.fromkeys(cfg.watched_repos):
         clone = Path(cfg.clones_dir) / repo if cfg.clones_dir else None
+        error: Exception | None = None
         try:
             results = run_watch_sweep(
                 db_path=path,
@@ -93,17 +94,26 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 post_reviews=cfg.post_reviews,
                 post_status=cfg.post_status,
             )
-            for result in results:
-                metrics.inc(f"iris_reviews_{result['verdict']}_total")
-                metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
-                if result.get("hidden_advisories"):
-                    metrics.inc("iris_advisories_hidden_total", result["hidden_advisories"])
-                if result.get("native_batches"):
-                    metrics.inc("iris_reviews_batched_total")
-                if result.get("status_recovered"):
-                    metrics.inc("iris_status_recovered_total")
+        except WatchSweepError as exc:
+            # Sibling PRs that completed still count; the failed ones are reported below.
+            results, error = exc.results, exc
         except Exception as exc:
-            failures.append(f"{repo} ({type(exc).__name__})")
+            results, error = [], exc
+        for result in results:
+            if result.get("status_withheld"):
+                # Review already recorded; only the green status is held back (CI turned red).
+                metrics.inc("iris_status_withheld_total")
+                continue
+            metrics.inc(f"iris_reviews_{result['verdict']}_total")
+            metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
+            if result.get("hidden_advisories"):
+                metrics.inc("iris_advisories_hidden_total", result["hidden_advisories"])
+            if result.get("native_batches"):
+                metrics.inc("iris_reviews_batched_total")
+            if result.get("status_recovered"):
+                metrics.inc("iris_status_recovered_total")
+        if error is not None:
+            failures.append(f"{repo} ({type(error).__name__})")
     if failures:
         raise RuntimeError("Watcher failed for " + ", ".join(failures))
     metrics.set_gauge("iris_watch_last_success_timestamp_seconds", time.time())

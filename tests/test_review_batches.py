@@ -114,8 +114,8 @@ def test_status_failure_after_review(tmp_path):
     with pytest.raises(RuntimeError, match="status failure"):
         poll()
     checks.return_value = [{"conclusion": "failure"}]
-    with pytest.raises(RuntimeError, match="CI changed"):
-        poll()
+    # CI turning red is a PR-level block, not a sweep failure: the green status is withheld.
+    assert poll()[0]["status_withheld"] == "ci_changed"
     checks.return_value = [{"conclusion": "success"}]
     assert poll()[0]["status_recovered"]
     assert not poll()
