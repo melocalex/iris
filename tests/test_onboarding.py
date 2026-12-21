@@ -138,3 +138,11 @@ def test_onboarding_checklist_mentions_opt_in_and_forget() -> None:
     msg = onboarding.onboarding_checklist("Iris")
     assert "opt-in" in msg.lower()
     assert "forget my profile" in msg.lower()
+
+
+def test_delivery_hygiene_flags_rendered_in_hint() -> None:
+    p = onboarding.PersonProfile(person_id="u1", display_name="User")
+    hint = onboarding.format_profile_hint(p)
+    assert "Delivery hygiene:" in hint
+    assert "no puffery" in hint
+    assert "fixture-tested vs planned" in hint
