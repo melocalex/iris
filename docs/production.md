@@ -22,6 +22,7 @@ review:
   enable_claude_cli: false
   layers: [stage0, llm]
   diff_limit: 12000
+  max_batches: 1
 ```
 
 - Provide `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY_PATH`. Allow reads of metadata, pull requests, checks and contents. Add pull request or commit status write permissions only when enabling the corresponding output.
@@ -32,6 +33,14 @@ review:
 - Kotlin and Java payment checks are advisory pattern matches on additions. They cover floating-point conversion, zero defaults, sensitive logs and retries. They cannot prove transaction semantics. Python uses the commit file in the watcher and falls back to hunk context in offline diff mode.
 - Install `.[yaml,slack]`, set `SLACK_BOT_TOKEN` and choose `scheduler_transport: slack` only for a queue of Slack destinations. An unconfirmed send consumes a retry. With transport off, pending rows remain untouched. Inspect rows left in `sending` after a crash before retrying to avoid duplicate deliveries.
 
+## Large pull requests and delivery recovery
+
+Set `review.max_batches` (or `IRIS_MAX_BATCHES`) above one to opt in when the only active layer after preflight is the native LLM. The limit applies per attempt. The default of one keeps existing provider usage unchanged. Each request repeats the description and structural alerts, which use additional context beyond `diff_limit`. A failed attempt can run again on up to two subsequent sweeps, so four batches can mean up to twelve native calls, plus any provider fallback attempts.
+
+The planner packs files in order and can divide a file at hunk boundaries, repeating its header. If a lossless plan cannot fit, Iris uses one prioritized request and keeps coverage partial. Each batch must return complete coverage, valid findings and no coverage notes. Findings remain subject to the evidence gate. Separate batches may miss relationships across files. Keep the pilot advisory while measuring this tradeoff.
+
+After recording a review with pending status delivery, Iris retries the status for the same PR and commit without posting another review or paying for a new model call. A changed head or failing checks prevent replay of an earlier success. A network interruption before the local receipt is saved can still require manual reconciliation. Track `iris_reviews_batched_total` and `iris_status_recovered_total` on the metrics endpoint.
+
 ## Observe and evaluate
 
 Use `/healthz` for liveness, `/readyz` for the last outcome of each enabled task, and `/metrics` for Prometheus. A health-only instance reports zero tasks. Import [the Grafana dashboard](../deploy/iris-dashboard.json) and select a Prometheus source. Counters restart with the daemon. Model time and estimated cost cover successful native calls. Inconclusive reviews are counted separately from task errors.
@@ -40,11 +49,11 @@ Replay local merge commits without posting or calling a model.
 
 ```sh
 python -m evals.history --limit 30 /path/to/repo1 /path/to/repo2
-python -m evals.history --diff-limit 96000 --labels labels.json /path/to/repo1
+python -m evals.history --diff-limit 96000 --max-batches 4 --labels labels.json /path/to/repo1
 ```
 
 Use complete local history. The runner selects distinct GitHub PR numbers from standard two-parent merge subjects and compares the merge base to the original PR head. Squash and rebase merges are excluded. The optional JSON maps full merge hashes to boolean human blocker decisions. Missing labels are excluded from precision and recall. Times cover local preflight including Python source reads and exclude initial Git diff generation.
 
-A local replay of 120 merged PRs from four repositories initially flagged two blockers. Manual inspection identified pagination counts in both cases. After adding regression controls and narrowing the monetary rule, neither was flagged. The context limit truncated 72 inputs at 12,000 characters and 22 at 96,000. Neither run reported source or path gaps. The remaining PRs have no independent human labels. It measures input handling only. Larger limits can increase model cost and must fit the provider's context.
+A local replay of 120 merged PRs from four repositories initially flagged two blockers. Manual inspection identified pagination counts in both cases. After adding regression controls and narrowing the monetary rule, neither was flagged. The context limit truncated 72 inputs at 12,000 characters and 22 at 96,000. With up to four batches of 96,000 characters, an offline stub received all hunks for 114 PRs in a replay totaling 142 calls. Six PRs remained partial. No provider was billed. Neither single-call run reported source or path gaps. The remaining PRs have no independent human labels. It measures input handling only. Larger limits can increase model cost and must fit the provider's context.
 
 Before requiring the check, compare human labels on representative PRs, verify status publication and recovery in a test repository, test transport outages and confirm the cost envelope. To disable publishing, turn off both output flags and restart. Remove any required status dependency before disabling the watcher.

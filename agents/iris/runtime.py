@@ -16,6 +16,8 @@ from .watcher.usage import MeteredAdapter
 def validate_runtime(cfg):
     if cfg.scheduler_transport not in ("off", "slack"):
         raise ValueError("scheduler_transport must be off or slack")
+    if cfg.max_batches < 1:
+        raise ValueError("review.max_batches must be positive")
     if cfg.diff_limit <= 0:
         raise ValueError("review.diff_limit must be positive")
     if not cfg.watch_enabled:
@@ -80,6 +82,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 layers_config=cfg.review_layers,
                 engines=engines,
                 diff_limit=cfg.diff_limit,
+                max_batches=cfg.max_batches,
                 clone=clone,
                 custom_rules_path=rules,
                 post_review_fn=publish,
@@ -90,6 +93,10 @@ def watch_once(cfg, path, github, engines, metrics, rules):
             for result in results:
                 metrics.inc(f"iris_reviews_{result['verdict']}_total")
                 metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
+                if result.get("native_batches"):
+                    metrics.inc("iris_reviews_batched_total")
+                if result.get("status_recovered"):
+                    metrics.inc("iris_status_recovered_total")
         except Exception as exc:
             failures.append(f"{repo} ({type(exc).__name__})")
     if failures:

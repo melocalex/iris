@@ -1,4 +1,5 @@
 """Parallel watcher sweep: each PR runs in its own worker thread with its own SQLite connection."""
+
 from __future__ import annotations
 
 import json
@@ -6,11 +7,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
-from core import db
+from core import db, shield
 from core.memory import Memory
 
 from .discovery import detect_post_merge_prs, should_review_pr
-from .review_runner import execute_pr_review
+from .. import status
+from .review_runner import execute_pr_review, finish_review
 
 
 def run_watch_sweep(
@@ -33,7 +35,9 @@ def run_watch_sweep(
     try:
         retries = {}
         reviewed_pairs: dict[str, set[tuple[int, str]]] = {}
-        for kind, raw in conn.execute("SELECT kind, payload FROM events WHERE kind IN ('pr_reviewed','review_retry')"):
+        for kind, raw in conn.execute(
+            "SELECT kind, payload FROM events WHERE kind IN ('pr_reviewed','review_retry')"
+        ):
             d = json.loads(raw)
             if d.get("repo") and d.get("pr_number") and d.get("head_sha"):
                 if kind == "review_retry":
@@ -71,12 +75,41 @@ def run_watch_sweep(
             checks = get_checks(repo, head_sha) if head_sha else []
             if verify_head and not is_post_merge and any(not c.get("conclusion") for c in checks):
                 return None  # Rediscover after CI completes, without spending model tokens.
+            ready = wconn.execute(
+                "SELECT payload FROM events WHERE kind='review_ready' AND dedup_key=?",
+                (f"ready:{repo}#{num}:{head_sha}",),
+            ).fetchone()
+            if ready and is_post_merge:
+                # Already published before the merge. Do not post another comment or request approval.
+                receipt = {**json.loads(ready[0]), "post_merge": True}
+                finish_review(Memory(wconn), receipt, "")
+                return receipt
+            if ready:
+                publish_status = runner_kwargs.get("set_status_fn")
+                if not runner_kwargs.get("post_status") or not publish_status:
+                    return None
+                if verify_head:
+                    verify_head(repo, num, head_sha)
+                receipt = json.loads(ready[0])
+                state, description = status.status_for_verdict(receipt["verdict"])
+                if state == "success" and any(
+                    str(c.get("conclusion")).lower() not in ("success", "neutral", "skipped") for c in checks
+                ):
+                    raise RuntimeError("Refusing to replay success after CI changed")
+                publish_status(repo, head_sha, status.STATUS_CONTEXT, state, description)
+                prompt = finish_review(
+                    Memory(wconn), receipt, shield.disarm_title(str(pr.get("title") or ""))
+                )
+                return {**receipt, "status_recovered": True, "approval_prompt": prompt}
             diff = get_diff(repo, num)
             if verify_head:
                 expected = verify_head(repo, num, head_sha)
                 if not diff.startswith("diff --git "):
                     raise ValueError("Missing PR diff")
-                if expected is not None and sum(s.startswith("diff --git ") for s in diff.split("\n")) != expected:
+                if (
+                    expected is not None
+                    and sum(s.startswith("diff --git ") for s in diff.split("\n")) != expected
+                ):
                     raise ValueError("Incomplete PR file list")
             return execute_pr_review(
                 mem=Memory(wconn),

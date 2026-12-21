@@ -1,4 +1,5 @@
 """Per-PR review pipeline: Stage 0 preflight -> configurable review layers (OCR / LLM / deep audit) -> publish."""
+
 from __future__ import annotations
 
 import json
@@ -13,6 +14,7 @@ from core.review_config import ReviewLayersConfig
 from .. import approval, audit, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
 from . import layers
+from .batches import plan_batches
 
 
 def execute_pr_review(
@@ -36,6 +38,7 @@ def execute_pr_review(
     engines: dict[str, ReviewEngine] | None = None,
     clone: Path | None = None,
     retry_attempt: int = 0,
+    max_batches: int = 1,
     diff_limit: int = 12_000,
     load_source: Callable[[str, str, str], str] | None = None,
 ) -> dict[str, Any]:
@@ -47,12 +50,18 @@ def execute_pr_review(
 
     # Stage 0: structural preflight (SQL statement parser, Python AST, JS/TS scanner)
     stage0 = preflight.analyze_pr(
-        diff, body=body, checks=checks, diff_limit=diff_limit, custom_rules_path=custom_rules_path,
+        diff,
+        body=body,
+        checks=checks,
+        diff_limit=diff_limit,
+        custom_rules_path=custom_rules_path,
         load_source=(lambda path: load_source(repo, head_sha, path)) if load_source else None,
     )
     touched = set(stage0["touched_files"])
     diff_lines = sum(
-        1 for ln in (diff or "").splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
+        1
+        for ln in (diff or "").splitlines()
+        if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
     )
 
     if post_status and set_status_fn and not is_post_merge:
@@ -65,52 +74,73 @@ def execute_pr_review(
         audit_note = audit_fn(repo, pr_num, head_sha, reasons)
 
     # Review generation via custom/OCR function or native LLM adapter
-    nonce = shield.new_nonce()
-    fenced_body = shield.fence(body, nonce, provenance=shield.Provenance("github:body", True, ref=f"{repo}#{pr_num}"))
-    fenced_diff = shield.fence(
-        stage0["prioritized_diff"], nonce, provenance=shield.Provenance("github:diff", True, ref=f"{repo}#{pr_num}")
-    )
-    fenced_alerts = shield.fence(
-        json.dumps(stage0["alerts"], ensure_ascii=False), nonce, provenance=shield.Provenance("github:alerts", True)
-    )
-    prompt = (
-        f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
-        f"Stage 0 structural alerts: {fenced_alerts}\n"
-        + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
-        + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n\n"
-        "For each blocker, set path and RIGHT-side line and copy the exact added source line into evidence (without +). "
-        "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
-        "question, before_merge, good, capabilities, unmapped."
-    )
+    def context(content: str, scope: str = "") -> ReviewContext:
+        nonce = shield.new_nonce()
+        fenced_body = shield.fence(
+            body, nonce, provenance=shield.Provenance("github:body", True, ref=f"{repo}#{pr_num}")
+        )
+        fenced_diff = shield.fence(
+            content, nonce, provenance=shield.Provenance("github:diff", True, ref=f"{repo}#{pr_num}")
+        )
+        fenced_alerts = shield.fence(
+            json.dumps(stage0["alerts"], ensure_ascii=False),
+            nonce,
+            provenance=shield.Provenance("github:alerts", True),
+        )
+        prompt = (
+            scope + f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
+            f"Stage 0 structural alerts: {fenced_alerts}\n"
+            + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
+            + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n\n"
+            "For each blocker, set path and RIGHT-side line and copy the exact added source line into evidence (without +). "
+            "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
+            "question, before_merge, good, capabilities, unmapped."
+        )
 
-    ctx = ReviewContext(
-        repo=repo,
-        pr_number=pr_num,
-        head_sha=head_sha,
-        title=title,
-        body=body,
-        diff=diff,
-        prompt=prompt,
-        reviewer_prompt=reviewer_prompt,
-        nonce=nonce,
-        stage0=stage0,
-        base_sha=str((pr.get("base") or {}).get("sha") or ""),
-        fetch_ref=f"pull/{pr_num}/head",
-        clone=clone,
-    )
+        return ReviewContext(
+            repo=repo,
+            pr_number=pr_num,
+            head_sha=head_sha,
+            title=title,
+            body=body,
+            diff=content if scope else diff,
+            prompt=prompt,
+            reviewer_prompt=reviewer_prompt,
+            nonce=nonce,
+            stage0={**stage0, "prioritized_diff": content, "diff_truncated": False} if scope else stage0,
+            base_sha=str((pr.get("base") or {}).get("sha") or ""),
+            fetch_ref=f"pull/{pr_num}/head",
+            clone=clone,
+        )
+
+    ctx = context(stage0["prioritized_diff"])
+    batches = []
     single: ReviewEngine | None = None
     if review_fn is not None:
         single = FnEngine(review_fn, name="llm")
     elif adapter is not None:
         single = LLMEngine(adapter)
 
-    if layers_config is not None:
+    if layers_config is not None or (max_batches > 1 and single is not None):
         # Layered mode: Stage 0 always ran above; optional layers come from config, repo, paths and risk.
         available = dict(engines or {})
         if single is not None:
             available.setdefault("llm", single)
-        plan = layers.plan_layers(layers_config, repo=repo, touched_files=touched, risk_reasons=reasons)
-        raw_result = layers.run_layers(plan, available, ctx)
+        plan = layers.plan_layers(
+            layers_config or ReviewLayersConfig(), repo=repo, touched_files=touched, risk_reasons=reasons
+        )
+        if stage0["diff_truncated"] and plan.layers == ("llm",) and "llm" in available:
+            parts = plan_batches(diff, diff_limit, max_batches)
+            batches = [
+                context(part, f"Batch {i} of {len(parts)}. Report coverage for this batch only. ")
+                for i, part in enumerate(parts, 1)
+            ]
+        raw_result = layers.run_layers(plan, available, ctx, batches=batches)
+        if batches:
+            raw_result["summary"] = (
+                f"Native review split across {len(batches)} batches. See findings and coverage."
+            )
+
     elif single is not None:
         raw_result = single.review(ctx)
     else:
@@ -123,7 +153,7 @@ def execute_pr_review(
         stage0_alerts=stage0["alerts"],
         diff=diff,
         coverage_gaps=tuple(stage0["coverage_gaps"]),
-        diff_truncated=bool(stage0.get("diff_truncated")),
+        diff_truncated=stage0["diff_truncated"] and not batches,
     )
     commentable = review.parse_commentable_lines(diff)
     inline_comments, body_only = review.build_inline_comments(validated.findings, commentable)
@@ -136,19 +166,27 @@ def execute_pr_review(
         gh_event = "REQUEST_CHANGES" if validated.verdict == "blocker" else "COMMENT"
 
     # Transient engine errors should not permanently consume this head or duplicate public reviews.
-    if (layers_config is not None and raw_result.get("layer_failed")
-            and validated.verdict == "inconclusive" and retry_attempt in (1, 2)):
-        mem.event("review_retry", {"repo": repo, "pr_number": pr_num, "head_sha": head_sha},
-                  dedup_key=f"retry:{repo}#{pr_num}:{head_sha}:{retry_attempt}")
-        return {"repo": repo, "pr_number": pr_num, "head_sha": head_sha,
-                "verdict": "retry", "stage0_alerts": len(stage0["alerts"])}
+    if (
+        layers_config is not None
+        and raw_result.get("layer_failed")
+        and validated.verdict == "inconclusive"
+        and retry_attempt in (1, 2)
+    ):
+        mem.event(
+            "review_retry",
+            {"repo": repo, "pr_number": pr_num, "head_sha": head_sha},
+            dedup_key=f"retry:{repo}#{pr_num}:{head_sha}:{retry_attempt}",
+        )
+        return {
+            "repo": repo,
+            "pr_number": pr_num,
+            "head_sha": head_sha,
+            "verdict": "retry",
+            "stage0_alerts": len(stage0["alerts"]),
+        }
 
     if post_reviews and post_review_fn is not None:
         post_review_fn(repo, pr_num, head_sha, gh_event, markdown, inline_comments)
-
-    if post_status and set_status_fn and not is_post_merge:
-        state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
-        set_status_fn(repo, head_sha, status.STATUS_CONTEXT, state, desc)
 
     mem.record_findings(
         repo,
@@ -166,26 +204,60 @@ def execute_pr_review(
             for f in validated.findings
         ],
     )
+    receipt = {
+        "repo": repo,
+        "pr_number": pr_num,
+        "head_sha": head_sha,
+        "verdict": validated.verdict,
+        "event": gh_event,
+        "post_merge": is_post_merge,
+        "native_batches": len(batches),
+        "coverage": validated.coverage,
+        "finding_count": len(validated.findings),
+        "stage0_alerts": len(stage0["alerts"]),
+    }
+    if post_status and set_status_fn and not is_post_merge:
+        # Persist the completed review before the separate status write. A failed status
+        # can then be retried without running the model or posting a second review.
+        mem.event(
+            "review_ready",
+            receipt,
+            actor="watcher",
+            source_type="github:review",
+            dedup_key=f"ready:{repo}#{pr_num}:{head_sha}",
+        )
+        state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
+        set_status_fn(repo, head_sha, status.STATUS_CONTEXT, state, desc)
+
+    approval_msg = finish_review(mem, receipt, title)
+    return {
+        "repo": repo,
+        "pr_number": pr_num,
+        "head_sha": head_sha,
+        "verdict": validated.verdict,
+        "event": gh_event,
+        "post_merge": is_post_merge,
+        "native_batches": len(batches),
+        "coverage": validated.coverage,
+        "inline_count": len(inline_comments),
+        "stage0_alerts": len(stage0["alerts"]),
+        "markdown": markdown,
+        "card": review.render_card_summary(repo, pr_num, title, validated),
+        "approval_prompt": approval_msg,
+    }
+
+
+def finish_review(mem: Memory, receipt: dict[str, Any], title: str) -> str:
+    repo, pr_num, head_sha = receipt["repo"], receipt["pr_number"], receipt["head_sha"]
     mem.event(
         "pr_reviewed",
-        {
-            "repo": repo,
-            "pr_number": pr_num,
-            "head_sha": head_sha,
-            "verdict": validated.verdict,
-            "event": gh_event,
-            "post_merge": is_post_merge,
-            "finding_count": len(validated.findings),
-            "stage0_alerts": len(stage0["alerts"]),
-        },
+        receipt,
         actor="watcher",
         source_type="github:review",
         dedup_key=f"review:{repo}#{pr_num}:{head_sha}",
     )
-
-    approval_msg = ""
-    if not is_post_merge and validated.verdict == "clean":
-        approval_msg = approval.request_operator_approval(
+    if not receipt["post_merge"] and receipt["verdict"] == "clean":
+        return approval.request_operator_approval(
             mem,
             repo=repo,
             pr_number=pr_num,
@@ -194,17 +266,4 @@ def execute_pr_review(
             action="approve",
             operator_channel="operator_dm",
         )
-
-    return {
-        "repo": repo,
-        "pr_number": pr_num,
-        "head_sha": head_sha,
-        "verdict": validated.verdict,
-        "event": gh_event,
-        "post_merge": is_post_merge,
-        "inline_count": len(inline_comments),
-        "stage0_alerts": len(stage0["alerts"]),
-        "markdown": markdown,
-        "card": review.render_card_summary(repo, pr_num, title, validated),
-        "approval_prompt": approval_msg,
-    }
+    return ""

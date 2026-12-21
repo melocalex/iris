@@ -8,6 +8,7 @@ order (ocr -> llm -> deep). Invariants:
   which adds them as findings in code, so no layer can drop or downgrade a deterministic blocker.
 - The merged dict is still validated by `core.review.validate_review_dict`; the verdict is derived in code.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -46,7 +47,9 @@ def plan_layers(
     files = list(touched_files)
     for ov in cfg.overrides:
         repo_ok = fnmatchcase(repo, ov.repo)
-        paths_ok = not ov.paths or (bool(files) and all(any(fnmatchcase(f, g) for g in ov.paths) for f in files))
+        paths_ok = not ov.paths or (
+            bool(files) and all(any(fnmatchcase(f, g) for g in ov.paths) for f in files)
+        )
         if repo_ok and paths_ok:
             layers = ov.layers if ov.layers is not None else layers
             when = ov.deep_when or when
@@ -62,7 +65,13 @@ def plan_layers(
 _SEV_RANK = {"blocker": 0, "fix": 1, "suggestion": 2}
 
 
-def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewContext) -> dict[str, Any]:
+def run_layers(
+    plan: LayerPlan,
+    engines: dict[str, ReviewEngine],
+    ctx: ReviewContext,
+    *,
+    batches: list[ReviewContext] | None = None,
+) -> dict[str, Any]:
     """Run planned layers (deep tries its engines in order) and merge into one review dict."""
     outputs: list[tuple[str, ReviewEngine, dict[str, Any]]] = []
     gaps: list[str] = []
@@ -76,12 +85,20 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
                 failures.append(f"`{name}` not configured")
                 continue
             try:
-                outputs.append((layer, engine, engine.review(ctx)))
+                if layer == "llm" and batches:
+                    for index, batch in enumerate(batches, 1):
+                        result = engine.review(batch)
+                        findings = result.get("findings")
+                        if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+                            raise ValueError(f"Invalid findings in batch {index}")
+                        outputs.append((layer, engine, result))
+                else:
+                    outputs.append((layer, engine, engine.review(ctx)))
                 break
             except Exception as exc:  # noqa: BLE001 - any engine failure degrades coverage, never crashes the review
                 failures.append(f"`{name}` failed: {secrets.redact(str(exc))[:160]}")
         else:
-            gaps.append(f"{layer} layer did not run ({'; '.join(failures) or 'no engine'})")
+            gaps.append(f"{layer} layer did not run to completion ({'; '.join(failures) or 'no engine'})")
             continue
         engine_notes.extend(f"{layer}: {f}" for f in failures)
 
