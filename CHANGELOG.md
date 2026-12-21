@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
+- Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
 - Stage 0 alerts are now merged into the review findings in code, so the model can no longer turn a deterministic blocker into `clean`.
