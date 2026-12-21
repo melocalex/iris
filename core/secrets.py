@@ -87,7 +87,10 @@ def is_secret_env_name(name: str) -> bool:
 
 
 def is_secret_path(path: str) -> bool:
-    norm = path.replace("\\", "/").lstrip("./")
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
     parts = norm.split("/")
     base = parts[-1].lower()
     if base == ".env" or (base.startswith(".env.") and base != ".env.example"):

@@ -87,6 +87,14 @@ def test_redact_and_scrubbed_env() -> None:
     assert env == {"PATH": "/usr/bin"}
 
 
+def test_is_secret_path_handles_dotfiles() -> None:
+    assert secrets.is_secret_path(".env") is True
+    assert secrets.is_secret_path("./.env.local") is True
+    assert secrets.is_secret_path(".env.example") is False
+    assert secrets.is_secret_path("app/.ssh/id_ed25519") is True
+    assert secrets.is_secret_path("src/main.py") is False
+
+
 def test_rotating_json_logger_redacts() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         log_path = Path(tmp) / "iris.jsonl"

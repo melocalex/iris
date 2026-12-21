@@ -1,0 +1,168 @@
+"""Per-PR review pipeline: Stage 0 preflight -> native/OCR review -> optional Claude audit -> publish."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+from core import engine, review, shield
+from core.memory import Memory
+
+from .. import approval, audit, preflight, status
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("Model output did not contain a JSON object")
+    return json.loads(raw[start : end + 1])
+
+
+def execute_pr_review(
+    *,
+    mem: Memory,
+    repo: str,
+    pr: dict[str, Any],
+    diff: str,
+    checks: list[dict[str, Any]],
+    reviewer_prompt: str,
+    review_fn: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    adapter: engine.ModelAdapter | None = None,
+    audit_fn: Callable[[str, int, str, list[str]], str] | None = None,
+    post_review_fn: Callable[[str, int, str, str, str, list[dict[str, Any]]], Any] | None = None,
+    set_status_fn: Callable[[str, str, str, str, str], Any] | None = None,
+    post_reviews: bool = False,
+    post_status: bool = False,
+    is_post_merge: bool = False,
+    custom_rules_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run one complete deterministic PR review pipeline with its own SQLite connection."""
+    pr_num = int(pr["number"])
+    head_sha = str((pr.get("head") or {}).get("sha") or "")
+    title = shield.disarm_title(str(pr.get("title") or ""))
+    body = str(pr.get("body") or "")
+
+    # Stage 0: structural preflight (SQL statement parser, Python AST, JS/TS scanner)
+    stage0 = preflight.analyze_pr(diff, body=body, checks=checks, custom_rules_path=custom_rules_path)
+    touched = set(stage0["touched_files"])
+    diff_lines = sum(
+        1 for ln in (diff or "").splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
+    )
+
+    if post_status and set_status_fn and not is_post_merge:
+        set_status_fn(repo, head_sha, status.STATUS_CONTEXT, "pending", "Iris review in progress.")
+
+    # Optional deep audit trigger (whole-token matching only)
+    reasons = audit.audit_reasons(list(touched), diff_lines=diff_lines)
+    audit_note = ""
+    if reasons and audit_fn is not None:
+        audit_note = audit_fn(repo, pr_num, head_sha, reasons)
+
+    # Review generation via custom/OCR function or native LLM adapter
+    nonce = shield.new_nonce()
+    fenced_body = shield.fence(body, nonce, provenance=shield.Provenance("github:body", True, ref=f"{repo}#{pr_num}"))
+    fenced_diff = shield.fence(
+        stage0["prioritized_diff"], nonce, provenance=shield.Provenance("github:diff", True, ref=f"{repo}#{pr_num}")
+    )
+    prompt = (
+        f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
+        f"Stage 0 structural alerts: {json.dumps(stage0['alerts'], ensure_ascii=False)}\n"
+        + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
+        + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n\n"
+        "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
+        "question, before_merge, good, capabilities, unmapped."
+    )
+
+    if review_fn is not None:
+        raw_result = review_fn(prompt, stage0)
+    elif adapter is not None:
+        resp = adapter.call(
+            f"{reviewer_prompt}\n\n{shield.fence_rule(nonce)}",
+            [{"role": "user", "content": prompt}],
+            [],
+            max_tokens=4096,
+        )
+        raw_result = _extract_json_object(resp.text)
+    else:
+        raise ValueError("Either review_fn or adapter must be provided")
+
+    validated = review.validate_review_dict(raw_result, touched_files=touched or None)
+    commentable = review.parse_commentable_lines(diff)
+    inline_comments, body_only = review.build_inline_comments(validated.findings, commentable)
+    markdown = review.render_github_review(validated, body_findings=body_only)
+
+    # Post-merge reviews always use COMMENT (never REQUEST_CHANGES on an already merged PR)
+    if is_post_merge:
+        gh_event = "COMMENT"
+    else:
+        gh_event = "REQUEST_CHANGES" if validated.verdict == "blocker" else "COMMENT"
+
+    if post_reviews and post_review_fn is not None:
+        post_review_fn(repo, pr_num, head_sha, gh_event, markdown, inline_comments)
+
+    if post_status and set_status_fn and not is_post_merge:
+        state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
+        set_status_fn(repo, head_sha, status.STATUS_CONTEXT, state, desc)
+
+    mem.record_findings(
+        repo,
+        pr_num,
+        head_sha,
+        [
+            {
+                "id": f.id,
+                "severity": f.severity,
+                "category": f.category,
+                "path": f.path,
+                "line": f.line,
+                "claim": f.claim,
+            }
+            for f in validated.findings
+        ],
+    )
+    mem.event(
+        "pr_reviewed",
+        {
+            "repo": repo,
+            "pr_number": pr_num,
+            "head_sha": head_sha,
+            "verdict": validated.verdict,
+            "event": gh_event,
+            "post_merge": is_post_merge,
+            "finding_count": len(validated.findings),
+            "stage0_alerts": len(stage0["alerts"]),
+        },
+        actor="watcher",
+        source_type="github:review",
+        dedup_key=f"review:{repo}#{pr_num}:{head_sha}",
+    )
+
+    approval_msg = ""
+    if not is_post_merge and validated.verdict == "clean":
+        approval_msg = approval.request_operator_approval(
+            mem,
+            repo=repo,
+            pr_number=pr_num,
+            head_sha=head_sha,
+            title=title,
+            action="approve",
+            operator_channel="operator_dm",
+        )
+
+    return {
+        "repo": repo,
+        "pr_number": pr_num,
+        "head_sha": head_sha,
+        "verdict": validated.verdict,
+        "event": gh_event,
+        "post_merge": is_post_merge,
+        "inline_count": len(inline_comments),
+        "stage0_alerts": len(stage0["alerts"]),
+        "markdown": markdown,
+        "card": review.render_card_summary(repo, pr_num, title, validated),
+        "approval_prompt": approval_msg,
+    }
