@@ -7,11 +7,13 @@ report aggregation, and sandboxed auditing.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from agents.iris.preflight import analyze_pr
-from core import review, shield
+from core import db, onboarding, review, shield
 
 
 def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -48,6 +50,25 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
     if name == "mask_pii":
         return {"masked": shield.mask_pii(str(arguments.get("text") or ""))}
+    if name == "get_my_profile":
+        person_id = str(arguments.get("person_id") or "").strip()
+        requester_id = str(arguments.get("requester_id") or "").strip()
+        is_dm = bool(arguments.get("is_dm", False))
+        if not person_id or not is_dm or requester_id != person_id:
+            return {"found": False, "hint": "", "reason": "dm_owner_only"}
+        db_path = Path(arguments.get("db_path") or os.environ.get("IRIS_DB_PATH") or "store/iris.db")
+        if not db_path.exists():
+            return {"found": False, "hint": "", "reason": "no_db"}
+        conn = db.connect(db_path)
+        try:
+            profile = onboarding.get_profile(
+                conn, person_id=person_id, requester_id=requester_id, is_dm=is_dm
+            )
+        finally:
+            conn.close()
+        if profile is None:
+            return {"found": False, "hint": "", "reason": "not_found_or_pending"}
+        return {"found": True, "hint": onboarding.format_profile_hint(profile)}
     raise ValueError(f"Unknown MCP tool: {name!r}")
 
 
@@ -99,6 +120,19 @@ TOOL_MANIFEST = [
             "type": "object",
             "properties": {"text": {"type": "string"}},
             "required": ["text"],
+        },
+    },
+    {
+        "name": "get_my_profile",
+        "description": "Fetch a teammate's confirmed private communication profile (strictly DM-only and owner-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "person_id": {"type": "string"},
+                "requester_id": {"type": "string"},
+                "is_dm": {"type": "boolean"},
+            },
+            "required": ["person_id", "requester_id", "is_dm"],
         },
     },
 ]

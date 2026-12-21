@@ -55,6 +55,35 @@ def test_mcp_server_tools() -> None:
     assert verdict["verdict"] == "clean"
 
 
+def test_mcp_get_my_profile_enforces_dm_owner_only() -> None:
+    from core import onboarding
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_file = Path(tmp) / "iris.db"
+        conn = db.connect(db_file)
+        onboarding.submit_onboarding(conn, person_id="alice", display_name="Alice", sources=[{"kind": "cv", "text": "Senior Python dev"}])
+        onboarding.confirm_profile(conn, person_id="alice", requester_id="alice")
+        conn.close()
+
+        # Group channel refused
+        ch = mcp_server.handle_tool_call(
+            "get_my_profile", {"person_id": "alice", "requester_id": "alice", "is_dm": False, "db_path": str(db_file)}
+        )
+        assert ch["found"] is False
+
+        # Other user refused
+        other = mcp_server.handle_tool_call(
+            "get_my_profile", {"person_id": "alice", "requester_id": "bob", "is_dm": True, "db_path": str(db_file)}
+        )
+        assert other["found"] is False
+
+        # Owner in DM succeeds
+        ok = mcp_server.handle_tool_call(
+            "get_my_profile", {"person_id": "alice", "requester_id": "alice", "is_dm": True, "db_path": str(db_file)}
+        )
+        assert ok["found"] is True and "Private teammate profile (Alice)" in ok["hint"]
+
+
 def test_handoff_single_hop_and_allowlist() -> None:
     mem = Memory(db.connect(":memory:"))
     policy = handoff.HandoffPolicy(allowed_bots=frozenset({"bot-a"}), channel_id="C-OPS", max_per_day=2, max_hops=1)

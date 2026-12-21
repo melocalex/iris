@@ -9,7 +9,7 @@
 A security-hardened, multilingual AI code reviewer and multi-agent harness.<br/>
 Runs headless on her own machine or inside **[OpenBot](https://openbot.run)** via MCP.
 
-`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `62 offline tests · 12/12 evals passing`
+`MIT License` · `Python 3.11+` · `Zero mandatory runtime deps in core` · `63 offline tests · 12/12 evals passing`
 
 </div>
 
