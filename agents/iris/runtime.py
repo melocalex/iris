@@ -1,0 +1,137 @@
+"""Opt-in daemon integrations. No external writes unless explicitly enabled."""
+
+from contextlib import closing
+from pathlib import Path
+import re
+import time
+
+from core import db, scheduler, secrets
+from core.github_app import GitHubApp
+from core.transports.slack import SlackAdapter
+from .review_engines import LLMEngine, build_engines
+from .watcher import WatchSweepError, run_watch_sweep
+from .watcher.usage import MeteredAdapter
+from .watcher.routing import configured_router
+
+
+def validate_runtime(cfg):
+    if cfg.scheduler_transport not in ("off", "slack"):
+        raise ValueError("scheduler_transport must be off or slack")
+    if cfg.max_batches < 1:
+        raise ValueError("review.max_batches must be positive")
+    if cfg.diff_limit <= 0:
+        raise ValueError("review.diff_limit must be positive")
+    if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
+        raise ValueError("economy_model requires cost_routing and an enabled provider")
+    if not cfg.watch_enabled:
+        return
+    if not cfg.watched_repos or any(
+        not re.fullmatch(r"[\w.-]+/[\w.-]+", r) or any(part in (".", "..") for part in r.split("/"))
+        for r in cfg.watched_repos
+    ):
+        raise ValueError("Set watched_repos to owner/repo names")
+    if (cfg.post_status or cfg.post_reviews) and any(p.name == "fake" for p in cfg.llm.active_providers):
+        raise ValueError("Fake providers cannot publish reviews or statuses")
+
+
+def deliver_due(path, transport, metrics):
+    def send(item):
+        try:
+            result = transport.send_text(item["channel_id"], item["message"])
+        except Exception:
+            raise RuntimeError("Transport error") from None
+        if result.get("ok") is not True:
+            raise RuntimeError("Message delivery unconfirmed")
+
+    with closing(db.connect(path)) as conn:
+        sent, failed = scheduler.dispatch_due(conn, send)
+    metrics.inc("iris_scheduler_sent_total", sent)
+    metrics.inc("iris_scheduler_failed_total", failed)
+    if failed:
+        raise RuntimeError("Scheduled delivery failed")
+
+
+def watch_once(cfg, path, github, engines, metrics, rules):
+    def verify(repo, number, sha):
+        current = github.get_pr(repo, number)
+        if not sha or current["head"]["sha"] != sha:
+            raise RuntimeError("PR head changed during review")
+        return current.get("changed_files")
+
+    def publish(repo, number, sha, event, body, comments):
+        verify(repo, number, sha)
+        github.post_review(repo, number, commit_id=sha, event=event, body=body, comments=comments)
+
+    def status(repo, sha, context, state, description):
+        github.set_commit_status(repo, sha, context=context, state=state, description=description)
+
+    prompt = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
+    failures = []
+    for repo in dict.fromkeys(cfg.watched_repos):
+        clone = Path(cfg.clones_dir) / repo if cfg.clones_dir else None
+        error: Exception | None = None
+        try:
+            results = run_watch_sweep(
+                db_path=path,
+                repos=[repo],
+                list_open_prs=github.list_open_prs,
+                list_merged_prs=github.list_recent_merges if cfg.review_post_merge else None,
+                review_drafts=cfg.review_drafts,
+                review_post_merge=cfg.review_post_merge,
+                get_diff=github.get_pr_diff,
+                get_checks=github.get_checks,
+                verify_head=verify,
+                load_source=github.get_source,
+                reviewer_prompt=prompt,
+                layers_config=cfg.review_layers,
+                engines=engines,
+                diff_limit=cfg.diff_limit,
+                max_batches=cfg.max_batches,
+                clone=clone,
+                custom_rules_path=rules,
+                post_review_fn=publish,
+                set_status_fn=status,
+                post_reviews=cfg.post_reviews,
+                post_status=cfg.post_status,
+            )
+        except WatchSweepError as exc:
+            # Sibling PRs that completed still count; the failed ones are reported below.
+            results, error = exc.results, exc
+        except Exception as exc:
+            results, error = [], exc
+        for result in results:
+            if result.get("status_withheld"):
+                # Review already recorded; only the green status is held back (CI turned red).
+                metrics.inc("iris_status_withheld_total")
+                continue
+            metrics.inc(f"iris_reviews_{result['verdict']}_total")
+            metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
+            if result.get("hidden_advisories"):
+                metrics.inc("iris_advisories_hidden_total", result["hidden_advisories"])
+            if result.get("native_batches"):
+                metrics.inc("iris_reviews_batched_total")
+            if result.get("status_recovered"):
+                metrics.inc("iris_status_recovered_total")
+        if error is not None:
+            failures.append(f"{repo} ({type(error).__name__})")
+    if failures:
+        raise RuntimeError("Watcher failed for " + ", ".join(failures))
+    metrics.set_gauge("iris_watch_last_success_timestamp_seconds", time.time())
+
+
+def configure_tasks(sup, cfg, path, adapter, rules):
+    validate_runtime(cfg)
+    if cfg.scheduler_transport == "slack":
+        import slack_sdk  # noqa: F401 - fail at startup if the selected extra is missing
+
+        slack = SlackAdapter(secrets.get_secret("SLACK_BOT_TOKEN", required=True))
+        sup.add_periodic("scheduler", 60, lambda: deliver_due(path, slack, sup.metrics))
+    if cfg.watch_enabled:
+        github = GitHubApp()
+        engines = build_engines(cfg)
+        if adapter is not None:
+            if cfg.cost_routing:
+                engines["llm"] = configured_router(cfg, adapter, path, sup.metrics)
+            else:
+                engines["llm"] = LLMEngine(MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd))
+        sup.add_periodic("watcher", 120, lambda: watch_once(cfg, path, github, engines, sup.metrics, rules))

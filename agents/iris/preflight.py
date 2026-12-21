@@ -6,7 +6,12 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from core.review.diff import git_path, parse_patches
+from .analyzers import contracts, flow
+from .analyzers.incremental import python_changes
+from .analyzers.jvm import analyze_jvm
 
 from core.config import load_yaml_file
 
@@ -15,7 +20,6 @@ from .analyzers import (
     analyze_liquibase_changelog,
     analyze_prisma_diff,
     analyze_python_migration,
-    analyze_python_source,
     analyze_rails_migration,
     analyze_sql_migration,
     migration_kind,
@@ -49,8 +53,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
     head = "" if blocks[0].startswith("diff --git ") else blocks.pop(0)
 
     def rank(block: str) -> int:
-        m = re.match(r"diff --git a/\S+ b/(\S+)", block)
-        path = m.group(1) if m else ""
+        path = git_path(block.partition("\n")[0]) or ""
         if _GENERATED_RE.search(path):
             return 3
         if _TEST_RE.search(path):
@@ -95,6 +98,9 @@ def _migration_alerts(path: str, kind: str, added: str, dialect: str | None, blo
 def analyze_pr(
     diff: str,
     *,
+    repo: str = "",
+    diff_limit: int = 12_000,
+    load_source: Callable[[str], str] | None = None,
     files: list[str] | None = None,
     body: str = "",
     checks: list[dict[str, Any]] | None = None,
@@ -104,6 +110,10 @@ def analyze_pr(
     """Run Stage 0 structural checks across SQL/ORM migrations, Python AST, JS/TS, CI checks, and custom rules."""
     alerts: list[dict[str, Any]] = []
     touched = list(files or [])
+    patches = parse_patches(diff)
+    gaps = []
+    if len(re.findall(r"(?m)^diff --git ", diff)) > len(patches):
+        gaps.append("Unsupported or duplicate diff paths")
 
     if _NO_VERIFY_RE.search(body or ""):
         alerts.append({
@@ -114,7 +124,10 @@ def analyze_pr(
         })
 
     for chk in checks or []:
-        if str(chk.get("conclusion") or "").lower() in ("failure", "timed_out", "action_required"):
+        conclusion = str(chk.get("conclusion") or "").lower()
+        if conclusion not in ("failure", "timed_out", "action_required", "success", "neutral", "skipped"):
+            gaps.append("CI checks incomplete")
+        if conclusion in ("failure", "timed_out", "action_required"):
             alerts.append({
                 "severity": "blocker",
                 "category": "pattern",
@@ -123,18 +136,49 @@ def analyze_pr(
             })
 
     rules_cfg = load_yaml_file(custom_rules_path) if custom_rules_path else {}
+    semantic, dependencies = contracts.settings(rules_cfg)
+    if dependencies and not repo:
+        gaps.append("Repository identity required for contract checks")
     custom_rules = rules_cfg.get("rules") or []
     sql_cfg = rules_cfg.get("sql") or {}
 
     for block in re.split(r"(?m)^(?=diff --git )", diff or ""):
-        m = re.match(r"diff --git a/\S+ b/(\S+)", block)
-        if not m:
+        path = git_path(block.partition("\n")[0])
+        if not path:
             continue
-        path = m.group(1)
         if path not in touched:
             touched.append(path)
-        added = _added_lines(block)
-        if not added.strip():
+        patch = patches[path]
+        rename = re.search(r"(?m)^rename from (.+)$",block)
+        if rename:
+            old_rules = [r for r in dependencies if r["provider"] == repo and r["path"] == rename[1]]
+            alerts.extend(contracts.evaluate(rename[1],None,old_rules))
+        required = [r for r in dependencies if r["provider"] == repo and r["path"] == path]
+        deleted = "\n+++ /dev/null\n" in block or "\ndeleted file mode " in block
+        analyze_flow = (semantic and Path(path).suffix.lower() in flow.LANGUAGES
+                        and not _TEST_RE.search(path) and not deleted and patch.added)
+        if required or analyze_flow:
+            try:
+                if not deleted:
+                    if not load_source:
+                        raise ValueError("Missing snapshot")
+                    snapshot = load_source(path)
+                    lines = snapshot.split("\n")
+                    if any(n < 1 or n > len(lines) or lines[n-1].rstrip("\r") != line
+                           for n,line in patch.lines.items()):
+                        raise ValueError("Snapshot mismatch")
+                else:
+                    snapshot = None
+                if required:
+                    alerts.extend(contracts.evaluate(path,snapshot,required))
+                if analyze_flow:
+                    alerts.extend(flow.analyze_flow(path,snapshot,patch))
+            except flow.IncompleteTree as exc:
+                gaps.append(f"{path}: {exc}")
+            except Exception as exc:
+                gaps.append(f"{path}: contract or semantic analysis incomplete ({type(exc).__name__})")
+        added = "\n".join(patch.lines[n] for n in sorted(patch.added)) if patch.lines else _added_lines(block)
+        if not added.strip() and not (path.endswith(".py") and patch.removed_at and patch.lines):
             continue
 
         kind = migration_kind(path)
@@ -146,12 +190,25 @@ def analyze_pr(
         if path.lower().endswith(".sql"):
             alerts.extend(analyze_sql_migration(path, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
         elif path.lower().endswith(".py") and not _TEST_RE.search(path):
-            alerts.extend(analyze_python_source(path, added))
+            source = None
+            if load_source:
+                try:
+                    source = load_source(path)
+                except Exception:
+                    gaps.append(f"{path}: commit source unavailable")
+            alerts.extend(python_changes(path, patch, added, source, gaps))
         elif path.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not _TEST_RE.search(path):
             alerts.extend(analyze_js_ts_source(path, added))
-            alerts.extend(analyze_with_treesitter(path, added))
+            if "onKeyDown" in added and "<svg" not in added:
+                context = "\n".join(patch.lines.values())
+                alerts.extend(a for a in analyze_js_ts_source(path, context) if "onKeyDown" in a["message"])
+            if not analyze_flow:
+                alerts.extend(analyze_with_treesitter(path, added))
         elif not _TEST_RE.search(path):
-            alerts.extend(analyze_with_treesitter(path, added))
+            if path.lower().endswith((".kt", ".java")):
+                alerts.extend(analyze_jvm(path, added))
+            if not analyze_flow:
+                alerts.extend(analyze_with_treesitter(path, added))
 
         for rule in custom_rules:
             pat = rule.get("pattern")
@@ -180,8 +237,9 @@ def analyze_pr(
             "message": "Critical path modified without accompanying test changes.",
         })
 
-    prioritized = prioritize_diff(diff or "")
+    prioritized = prioritize_diff(diff or "", limit=diff_limit)
     return {
+        "coverage_gaps": gaps,
         "alert_count": len(alerts),
         "has_blockers": any(a.get("severity") == "blocker" for a in alerts),
         "alerts": alerts,

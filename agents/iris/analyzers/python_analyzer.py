@@ -23,10 +23,10 @@ def _has_sleep_break_or_return(loop: ast.While) -> bool:
     return False
 
 
-def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
+def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = None) -> list[dict[str, object]]:
     """Parse Python with stdlib `ast` and emit objective security/reliability findings."""
     try:
-        tree = ast.parse(source, filename=path)
+        tree = tree or ast.parse(source, filename=path)
     except SyntaxError:
         return []
 
@@ -44,6 +44,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                     "category": "security",
                     "path": path,
                     "line": node.lineno,
+                    "end_line": node.end_lineno,
                     "message": "TLS certificate verification disabled (`verify=False`).",
                 })
 
@@ -54,6 +55,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                     "category": "security",
                     "path": path,
                     "line": node.lineno,
+                    "end_line": node.end_lineno,
                     "message": "`shell=True` increases command-injection surface; pass an argument list instead.",
                 })
 
@@ -64,6 +66,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                     "category": "security",
                     "path": path,
                     "line": node.lineno,
+                    "end_line": node.end_lineno,
                     "message": f"Dynamic code execution via `{fn.id}()`.",
                 })
 
@@ -76,6 +79,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                         "category": "scale",
                         "path": path,
                         "line": node.lineno,
+                        "end_line": node.end_lineno,
                         "message": f"`{owner}.{fn.attr}()` called without an explicit timeout.",
                     })
 
@@ -89,6 +93,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                             "category": "security",
                             "path": path,
                             "line": node.lineno,
+                            "end_line": node.end_lineno,
                             "message": f"Possible secret/PII identifier logged in `{name}()`: `{segment[:60]}`.",
                         })
                         break
@@ -99,6 +104,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                 "category": "pattern",
                 "path": path,
                 "line": node.lineno,
+                "end_line": node.end_lineno,
                 "message": "Bare `except:` swallows KeyboardInterrupt and SystemExit; catch specific exceptions.",
             })
 
@@ -109,6 +115,7 @@ def analyze_python_source(path: str, source: str) -> list[dict[str, object]]:
                     "category": "scale",
                     "path": path,
                     "line": node.lineno,
+                    "end_line": node.end_lineno,
                     "message": "Unbounded `while True:` loop with no break, return, raise, or sleep/backoff.",
                 })
 

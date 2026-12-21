@@ -1,0 +1,6 @@
+diff --git a/migrations/001.sql b/migrations/001.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/001.sql
+@@ -0,0 +1 @@
++ALTER TABLE orders ADD COLUMN currency TEXT NOT NULL;

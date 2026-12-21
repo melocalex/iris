@@ -37,7 +37,14 @@ llm:
   turn_token_cap: 2000000
   data_collection: deny       # Always 'deny' in prod
 
+scheduler_transport: "off"  # set slack with the slack extra
+
 review:
+  cost_routing: false         # routine reviews may prefer a less expensive configured model
+  # economy_model: claude-haiku-4-5  # optional alternate model on the primary provider
+  max_batches: 1             # raise to opt into multiple native calls per review attempt
+  diff_limit: 12000          # characters sent to the reviewer, tune for the provider context
+  watch_enabled: false  # opt in to GitHub App polling every 120 seconds
   post_reviews: false         # true = publish review directly on GitHub PR
   post_status: false          # true = publish `iris/review` commit status
   review_drafts: false

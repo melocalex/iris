@@ -17,10 +17,25 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install editable package with test runner
-        run: pip install -e ".[yaml]" pytest
+        run: pip install -e ".[yaml,semantic]" pytest
       - name: Validate config and boot rules
         run: python -m agents.iris --check
       - name: Run offline test suite & hygiene guards
         run: pytest -v
       - name: Run multi-stack eval suite
         run: python -m evals.runner
+      - name: Smoke test the default container command
+        run: |
+          docker build --file deploy/Dockerfile --tag iris:ci .
+          cid=$(docker run --detach iris:ci)
+          trap 'docker rm -f "$cid"' EXIT
+          for attempt in {1..20}; do
+            if docker exec "$cid" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/readyz', timeout=2)" 2>/dev/null; then
+              docker stop --time 20 "$cid"
+              test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$cid"
+          exit 1

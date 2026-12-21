@@ -14,11 +14,12 @@ discord = ["discord.py>=2.4"]
 slack = ["slack-sdk>=3.33"]
 telegram = ["httpx>=0.27"]
 yaml = ["PyYAML>=6.0"]
+semantic = ["tree-sitter>=0.25,<0.28", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "tree-sitter-typescript>=0.23,<0.24"]
 embeddings = ["fastembed>=0.4"]
 mcp = ["mcp>=1.2"]
 antigravity = ["google-antigravity"]
 all = [
-    "iris-agent[anthropic,pydantic-ai,discord,slack,telegram,yaml,embeddings,mcp]",
+    "iris-agent[anthropic,pydantic-ai,discord,slack,telegram,yaml,embeddings,mcp,semantic]",
 ]
 
 [project.scripts]

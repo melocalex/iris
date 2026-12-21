@@ -137,7 +137,21 @@ class GitHubApp:
         return self.request("GET", f"/repos/{repo}/pulls/{number}")
 
     def list_open_prs(self, repo: str, *, per_page: int = 30) -> list[dict[str, Any]]:
-        return self.request("GET", f"/repos/{repo}/pulls?state=open&per_page={per_page}") or []
+        return self._get_all_pages(f"/repos/{repo}/pulls?state=open", per_page=per_page, max_pages=100)
+
+    def list_recent_merges(self, repo: str) -> list[dict[str, Any]]:
+        from datetime import datetime, timedelta, timezone
+
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        rows = self.request("GET", f"/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
+        return [pr for pr in rows if pr.get("merged_at") and datetime.fromisoformat(pr["merged_at"]) >= cutoff]
+
+    def get_source(self, repo: str, sha: str, path: str) -> str:
+        encoded = urllib.parse.quote(path, safe="/")
+        data = self.request("GET", f"/repos/{repo}/contents/{encoded}?ref={urllib.parse.quote(sha, safe='')}")
+        if data.get("type") != "file" or data.get("encoding") != "base64":
+            raise ValueError("Source unavailable or too large")
+        return base64.b64decode(data["content"]).decode("utf-8-sig")
 
     def get_pr_diff(self, repo: str, number: int) -> str:
         return self.request("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.v3.diff")
@@ -152,17 +166,24 @@ class GitHubApp:
 
     def _get_all_pages(self, path: str, *, per_page: int, max_pages: int) -> list[dict[str, Any]]:
         """Follow page numbers until a short page, so large PRs are not silently read in part."""
+        sep = "&" if "?" in path else "?"
         items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            batch = self.request("GET", f"{path}?per_page={per_page}&page={page}") or []
+            batch = self.request("GET", f"{path}{sep}per_page={per_page}&page={page}") or []
             items.extend(batch)
             if len(batch) < per_page:
                 break
         return items
 
     def get_checks(self, repo: str, ref: str) -> list[dict[str, Any]]:
-        data = self.request("GET", f"/repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}/check-runs")
-        return (data or {}).get("check_runs", [])
+        checks = []
+        for page in range(1, 31):
+            path = f"/repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}/check-runs?per_page=100&page={page}"
+            data = self.request("GET", path)
+            checks.extend(data["check_runs"])
+            if len(checks) >= data["total_count"]:
+                return checks
+        raise RuntimeError("Incomplete check run pagination")
 
     def post_review(
         self,

@@ -32,6 +32,7 @@ def handle_tool_call(
         touched = set(arguments.get("touched_files") or [])
         alerts = list(arguments.get("stage0_alerts") or [])
         truncated = bool(arguments.get("diff_truncated", False))
+        gaps = ()
         stage0_source = "caller"
         if arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
             # Run Stage 0 here so a manipulated model cannot simply omit the deterministic alerts.
@@ -46,12 +47,17 @@ def handle_tool_call(
                 # The diff defines the touched files; caller-supplied paths could keep an
                 # invented blocker "on a PR file" that the PR never touched.
                 touched = set(stage0["touched_files"])
+            gaps = tuple(stage0["coverage_gaps"])
             stage0_source = "server"
         res = review.validate_review_dict(
             dict(arguments.get("review") or {}),
             touched_files=touched or None,
             stage0_alerts=alerts,
             diff_truncated=truncated,
+            # No diff means nothing to verify evidence against: keep None so blockers are not all
+            # downgraded as "not in the diff" (an empty string would parse as a diff with no lines).
+            diff=str(arguments["diff"]) if arguments.get("diff") else None,
+            coverage_gaps=gaps,
         )
         return {
             "verdict": res.verdict,

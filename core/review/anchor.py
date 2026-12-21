@@ -1,48 +1,14 @@
 """Parse unified diff hunks and anchor inline PR review comments onto exact RIGHT-side lines."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from .schema import Finding
-
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+from .diff import parse_patches
 
 
 def parse_commentable_lines(diff: str) -> dict[str, set[int]]:
-    """Map each file path in a unified diff to the RIGHT-side line numbers visible in hunks."""
-    lines_by_file: dict[str, set[int]] = {}
-    current_path: str | None = None
-    new_line = 0
-    in_hunk = False
-
-    for raw in (diff or "").splitlines():
-        if raw.startswith("diff --git "):
-            m = re.match(r"diff --git a/\S+ b/(\S+)", raw)
-            current_path = m.group(1) if m else None
-            in_hunk = False
-            if current_path:
-                lines_by_file.setdefault(current_path, set())
-            continue
-        if current_path is None:
-            continue
-        if raw.startswith("@@ "):
-            hm = _HUNK_RE.match(raw)
-            if hm:
-                new_line = int(hm.group(1))
-                in_hunk = True
-            continue
-        if not in_hunk:
-            continue
-        if raw.startswith("+") and not raw.startswith("+++"):
-            lines_by_file[current_path].add(new_line)
-            new_line += 1
-        elif raw.startswith("-") and not raw.startswith("---"):
-            continue
-        elif raw.startswith(" "):
-            lines_by_file[current_path].add(new_line)
-            new_line += 1
-    return lines_by_file
+    return {path: set(patch.lines) for path, patch in parse_patches(diff).items()}
 
 
 def format_inline_body(finding: Finding) -> str:

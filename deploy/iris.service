@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/iris
-ExecStart=%h/iris/.venv/bin/python -m agents.iris --config config/iris.yml
+ExecStart=%h/iris/.venv/bin/python -m agents.iris --config config/iris.yml --run
 Restart=on-failure
 RestartSec=15
 TimeoutStopSec=20

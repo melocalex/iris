@@ -15,7 +15,7 @@ def test_verdict_is_derived_in_code_and_unproven_cannot_block() -> None:
     assert res.coverage == "partial"
     assert res.findings[0].category == "unproven"
     assert res.findings[0].severity == "fix"
-    assert res.verdict == "nonblocking"
+    assert res.verdict == "inconclusive"
 
     clean = review.validate_review_dict({"coverage": "complete", "findings": []})
     assert clean.verdict == "clean"
