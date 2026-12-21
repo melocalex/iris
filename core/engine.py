@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import config, secrets, shield
+from . import brake, config, secrets, shield
 from .llm_adapters import (
     AnthropicAdapter,
     CreditExhaustedError,
@@ -27,7 +27,9 @@ __all__ = [
     "ModelAdapter",
     "ModelResponse",
     "OpenRouterAdapter",
+    "DEFAULT_EXTERNAL_TOOLS",
     "TurnState",
+    "apply_pending",
     "build_adapter",
     "format_assistant_tool_message",
     "format_tool_result_messages",
@@ -49,7 +51,90 @@ class TurnState:
     cache_read_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    writes_this_turn: int = 0
     tools_called: list[str] = field(default_factory=list)
+    pending_labels: list[str] = field(default_factory=list)
+
+
+# Tools whose output is attacker-controllable text (PR bodies, titles, commit messages, CI output, web pages).
+DEFAULT_EXTERNAL_TOOLS = frozenset({
+    "get_pr_diff",
+    "get_pr",
+    "get_issue",
+    "list_prs",
+    "get_pr_commits",
+    "get_checks",
+    "web_fetch",
+    "web_search",
+})
+
+
+def _brake_tool_call(
+    spec: Any,
+    arguments: dict[str, Any],
+    *,
+    turn: TurnState,
+    mem: Memory | None,
+    caps: brake.BrakeCaps,
+) -> Any:
+    """Route write/destructive tools through the Action Brake before anything touches the outside world.
+
+    - destructive: never runs inline; becomes a plan L<n> that only an operator can approve.
+    - write after reading untrusted external text: becomes a draft C<n> the requester or an operator confirms.
+    - other writes: run inline, bounded by per-turn and per-hour caps, and logged.
+    """
+    if mem is None:
+        raise PermissionError(f"{spec.name!r} needs the Action Brake (no memory store attached to this turn)")
+    action = {"tool": spec.name, "arguments": arguments}
+    if spec.risk == "destructive" or (spec.risk == "write" and turn.tainted_external):
+        kind = "plan" if spec.risk == "destructive" else "draft"
+        label, _ = brake.create_pending(
+            mem.conn,
+            requester=turn.person_id,
+            channel=turn.channel_id,
+            kind=kind,
+            actions=[action],
+            # The approver must see exactly what will run, not just the tool name.
+            summary=f"{spec.name}({json.dumps(arguments, ensure_ascii=False, default=str)[:800]}) "
+            f"requested by {turn.person_id}",
+            caps=caps,
+        )
+        turn.pending_labels.append(label)
+        who = "an operator" if kind == "plan" else "the requester or an operator"
+        return {"status": "pending_approval", "label": label, "note": f"Not executed. {who} must approve {label}."}
+
+    if turn.writes_this_turn >= caps.writes_per_turn:
+        raise PermissionError(f"Write cap reached ({caps.writes_per_turn} per turn)")
+    if brake.recent_count(mem.conn) >= caps.writes_per_hour:
+        raise PermissionError(f"Write cap reached ({caps.writes_per_hour} per hour)")
+    turn.writes_this_turn += 1
+    try:
+        out = spec.fn(**arguments)
+    except Exception as exc:
+        brake.log_action(mem.conn, actor=turn.person_id, action=spec.name, ok=False, detail=str(exc))
+        raise
+    brake.log_action(mem.conn, actor=turn.person_id, action=spec.name, ok=True)
+    return out
+
+
+def apply_pending(
+    mem: Memory,
+    registry: ToolRegistry,
+    *,
+    plan_id: int,
+    actor: str,
+    operators: frozenset[str],
+    caps: brake.BrakeCaps = brake.BrakeCaps(),
+) -> tuple[bool, str]:
+    """Execute an approved L<n>/C<n> by running each queued tool call exactly once."""
+
+    def executor(action: dict[str, Any], _meta: dict[str, Any]) -> str:
+        out = registry.get(str(action["tool"])).fn(**(action.get("arguments") or {}))
+        return json.dumps(out, ensure_ascii=False, default=str)[:500]
+
+    return brake.approve_and_apply(
+        mem.conn, plan_id=plan_id, actor=actor, operators=operators, executor=executor, caps=caps
+    )
 
 
 def run_turn(
@@ -66,8 +151,9 @@ def run_turn(
     max_tokens: int = 8192,
     turn_token_cap: int = 2_000_000,
     prefix: str = "IRIS",
-    external_tools: frozenset[str] = frozenset({"get_pr_diff", "get_pr", "get_issue", "web_fetch", "web_search"}),
+    external_tools: frozenset[str] = DEFAULT_EXTERNAL_TOOLS,
     on_step_limit: Callable[[TurnState], str] | None = None,
+    brake_caps: brake.BrakeCaps = brake.BrakeCaps(),
 ) -> str:
     """Execute a bounded tool-calling turn with native wire formats, Shield gating, and spend accounting."""
     full_system = f"{system_prompt}\n\n{shield.fence_rule(turn.nonce)}"
@@ -112,7 +198,7 @@ def run_turn(
             turn.tools_called.append(name)
             is_err = False
             try:
-                raw_out = registry.execute_guarded(
+                spec = registry.authorize(
                     name,
                     allowed_tools=allowed_tools,
                     policy=policy,
@@ -120,8 +206,12 @@ def run_turn(
                     read_production=turn.read_production,
                     is_public_caller=turn.is_public_caller,
                     is_background_turn=(turn.origin == "watch"),
-                    **(tc.get("arguments") or {}),
                 )
+                arguments = dict(tc.get("arguments") or {})
+                if spec.risk in ("write", "destructive"):
+                    raw_out = _brake_tool_call(spec, arguments, turn=turn, mem=mem, caps=brake_caps)
+                else:
+                    raw_out = spec.fn(**arguments)
                 if name in external_tools:
                     turn.tainted_external = True
                     content = shield.fence(

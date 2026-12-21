@@ -7,6 +7,7 @@ import hmac
 import json
 import subprocess
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -129,15 +130,33 @@ def test_webhook_hmac_verification_and_server() -> None:
     server, _ = webhook.start_webhook_server(secret=secret, on_action=received.append, port=0)
     port = server.server_address[1]
     try:
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/webhook/github",
-            data=payload,
-            method="POST",
-            headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": good_sig, "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            assert resp.status == 202
+        def post(delivery_id: str) -> dict:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/webhook/github",
+                data=payload,
+                method="POST",
+                headers={
+                    "X-GitHub-Event": "pull_request",
+                    "X-GitHub-Delivery": delivery_id,
+                    "X-Hub-Signature-256": good_sig,
+                    "Content-Type": "application/json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                return {"status": resp.status, **json.loads(resp.read())}
+
+        first = post("d-1")
+        assert first["status"] == 202
+        for _ in range(100):  # the action runs right after the 202 is sent
+            if received:
+                break
+            time.sleep(0.01)
         assert len(received) == 1 and received[0]["pr_number"] == 42
+
+        # Replaying the same signed body is ignored, even under a fresh (unsigned) delivery id
+        replay = post("d-2-forged")
+        assert replay["accepted"] is False and replay["reason"] == "duplicate_delivery"
+        assert len(received) == 1
     finally:
         server.shutdown()
 

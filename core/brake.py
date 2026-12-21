@@ -24,7 +24,7 @@ _DDL = (
         kind TEXT NOT NULL CHECK (kind IN ('plan', 'draft')),
         actions_json TEXT NOT NULL,
         summary TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('pending', 'applying', 'applied', 'cancelled', 'expired')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'applying', 'applied', 'partial', 'cancelled', 'expired')),
         approver TEXT,
         finished_at TEXT,
         result TEXT
@@ -108,10 +108,13 @@ def create_pending(
     summary: str,
     approver: str | None = None,
     message_ref: str | None = None,
+    caps: BrakeCaps = BrakeCaps(),
 ) -> tuple[str, int]:
     """Create a pending plan (L<n>) or draft (C<n>). Returns (label, id)."""
     if kind not in ("plan", "draft"):
         raise ValueError(f"Invalid kind: {kind!r}")
+    if not actions or len(actions) > caps.max_plan_items:
+        raise ValueError(f"A {kind} must contain between 1 and {caps.max_plan_items} actions")
     ensure_tables(conn)
     cur = conn.execute(
         "INSERT INTO brake_plans (created_at, requester, channel, message_ref, kind, actions_json, summary, status, approver) "
@@ -141,6 +144,7 @@ def approve_and_apply(
     operators: frozenset[str],
     executor: Callable[[dict, dict], str],
     now: datetime.datetime | None = None,
+    caps: BrakeCaps = BrakeCaps(),
 ) -> tuple[bool, str]:
     """Atomically claim and apply a pending plan/draft only if the actor is authorized and unexpired."""
     ensure_tables(conn)
@@ -170,6 +174,9 @@ def approve_and_apply(
         if actor not in allowed and actor not in operators:
             return False, f"Only the requester or an operator can confirm {label}."
 
+    if kind == "plan" and recent_count(conn, destructive_only=True) >= caps.destructive_per_hour:
+        return False, f"Destructive rate cap reached ({caps.destructive_per_hour}/h); {label} stays pending."
+
     # Conditional state transition prevents double-application races
     claimed = conn.execute(
         "UPDATE brake_plans SET status = 'applying' WHERE id = ? AND status = 'pending'",
@@ -189,7 +196,9 @@ def approve_and_apply(
         ok = False
         results.append(f"error: {exc}")
 
-    final_status = "applied" if ok else "cancelled"
+    # Some actions may already have run before the failure: record that honestly instead of "cancelled".
+    applied_count = len(results) - (0 if ok else 1)
+    final_status = "applied" if ok else ("partial" if applied_count > 0 else "cancelled")
     summary = "\n".join(results)
     conn.execute(
         "UPDATE brake_plans SET status = ?, finished_at = ?, result = ? WHERE id = ?",

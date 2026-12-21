@@ -1,6 +1,7 @@
 """Channel-neutral inbound event router shared by Slack, Discord, Telegram, and OpenBot."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from core import config, engine, onboarding, shield
@@ -9,6 +10,16 @@ from core.memory import Memory
 from core.tools.registry import ToolRegistry
 
 from .base import IncomingEvent, TransportAdapter
+
+_BRAKE_CMD_RE = re.compile(r"^(?:approve|confirm)\s+([LC])(\d+)$", re.I)
+
+
+def _pending_notice(mem: Memory, label: str, platform: str) -> str:
+    row = mem.conn.execute("SELECT kind, summary FROM brake_plans WHERE id = ?", (int(label[1:]),)).fetchone()
+    if not row:
+        return f"{label}: pending approval."
+    verb = "approve" if row[0] == "plan" else "confirm"
+    return shield.sanitize_output(f"Pending {label} (reply `{verb} {label}` to run it): {row[1]}", platform)
 
 
 @dataclass
@@ -43,6 +54,27 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
     is_operator = event.sender_id in ctx.cfg.operator_ids
     is_public = event.is_external or (event.sender_id not in ctx.team_ids and not is_operator)
 
+    # Explicit Action Brake approvals (`approve L12` / `confirm C7`) never go through the LLM.
+    cmd = _BRAKE_CMD_RE.match((event.text or "").strip())
+    if cmd:
+        if is_public and not is_operator:
+            # A public/external caller would otherwise confirm the draft their own text produced.
+            ok, result = False, "drafts requested from public or external callers need an operator."
+        else:
+            ok, result = engine.apply_pending(
+                ctx.mem,
+                ctx.registry,
+                plan_id=int(cmd.group(2)),
+                actor=event.sender_id,
+                operators=frozenset(ctx.cfg.operator_ids),
+            )
+        msg = shield.sanitize_output(
+            f"{cmd.group(1).upper()}{cmd.group(2)} {'applied' if ok else 'not applied'}: {result}"[:1500],
+            ctx.transport.platform,
+        )
+        ctx.transport.send_text(event.channel_id, msg, thread_id=event.thread_id)
+        return msg
+
     # Enforce per-day and per-person budget caps (operator exempt from personal cap)
     if ctx.mem.spend_today_usd() >= ctx.cfg.budget.day_usd:
         msg = "Daily budget cap reached. Pausing live responses until reset."
@@ -58,6 +90,8 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         channel_id=event.channel_id,
         origin="chat",
         is_public_caller=is_public,
+        # Text from external/public callers is untrusted from the first token of the turn.
+        tainted_external=is_public,
     )
     system_prompt = f"{ctx.agent.persona}\n\n{ctx.agent.contract}"
     # Private communication profile is injected ONLY in that teammate's own DM (never shared channels).
@@ -82,6 +116,10 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         max_steps=ctx.cfg.llm.max_tool_steps,
         prefix=ctx.cfg.prefix,
     )
+    if turn.pending_labels:
+        # Show what is waiting for approval from the store, in code: the model's own description
+        # of it may have been written after reading attacker text.
+        reply += "\n\n" + "\n".join(_pending_notice(ctx.mem, label, ctx.transport.platform) for label in turn.pending_labels)
     ctx.transport.send_text(event.channel_id, reply, thread_id=event.thread_id)
     ctx.mem.record_interaction(
         channel=event.channel_id,

@@ -75,15 +75,60 @@ def derive_verdict(review: ReviewResult) -> str:
     return "inconclusive"
 
 
-def validate_review_dict(raw: dict[str, Any], *, touched_files: set[str] | None = None) -> ReviewResult:
-    """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases."""
+def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
+    """Convert deterministic Stage 0 alerts into findings the LLM cannot drop or downgrade."""
+    out: list[Finding] = []
+    for i, alert in enumerate(alerts or [], start=1):
+        if not isinstance(alert, dict):
+            continue
+        sev = str(alert.get("severity") or "fix").strip().lower()
+        if sev not in SEVERITIES:
+            sev = "fix"
+        cat = str(alert.get("category") or "pattern").strip().lower()
+        if cat not in CATEGORIES or cat == "unproven":
+            cat = "pattern"
+        message = str(alert.get("message") or "").strip()
+        out.append(
+            Finding(
+                id=f"S{i}",
+                severity=sev,
+                category=cat,
+                claim=message,
+                evidence=f"Stage 0 deterministic check: {message}",
+                path=str(alert["path"]) if alert.get("path") else None,
+                # Analyzers parse only the added lines, so their line numbers are not file lines:
+                # keep Stage 0 findings in the review body instead of anchoring them inline.
+                line=None,
+            )
+        )
+    return out
+
+
+def validate_review_dict(
+    raw: dict[str, Any],
+    *,
+    touched_files: set[str] | None = None,
+    stage0_alerts: list[dict[str, Any]] | None = None,
+    diff_truncated: bool = False,
+) -> ReviewResult:
+    """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
+
+    Code-enforced invariants (the model cannot override them):
+    - Stage 0 alerts are merged in as findings, so a deterministic blocker always yields `blocker`.
+    - A truncated diff can never be reported as `complete` coverage (so never `clean`).
+    - A model finding can only be a blocker if it cites evidence, a touched file path, and a line.
+    """
     coverage = str(raw.get("coverage") or "partial").strip().lower()
+    if coverage not in ("complete", "partial"):
+        coverage = "partial"
     notes = [str(x) for x in (raw.get("coverage_notes") or []) if str(x).strip()]
+    if diff_truncated:
+        notes.append("Diff was truncated before review; files beyond the limit were not read.")
     if coverage == "complete" and notes:
         # Honest invariant: claiming "complete" while listing unread items is partial.
         coverage = "partial"
 
-    findings: list[Finding] = []
+    findings: list[Finding] = stage0_findings(stage0_alerts)
     seen_keys: set[tuple[str, str, int | None]] = set()
     for i, item in enumerate(raw.get("findings") or [], start=1):
         if not isinstance(item, dict):
@@ -95,7 +140,8 @@ def validate_review_dict(raw: dict[str, Any], *, touched_files: set[str] | None 
         if cat not in CATEGORIES:
             cat = "pattern"
         path = str(item.get("path")).strip() if item.get("path") else None
-        line = int(item["line"]) if isinstance(item.get("line"), int) and item["line"] > 0 else None
+        raw_line = item.get("line")
+        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else None
         evidence = str(item.get("evidence") or "").strip()
 
         # Findings without verified evidence on a PR file cannot be blockers
@@ -103,7 +149,10 @@ def validate_review_dict(raw: dict[str, Any], *, touched_files: set[str] | None 
             cat = "unproven"
             if sev == "blocker":
                 sev = "fix"
-        elif touched_files is not None and path and path not in touched_files and sev == "blocker":
+        elif sev == "blocker" and (
+            not path or line is None or (touched_files is not None and path not in touched_files)
+        ):
+            # A blocker must point at a concrete `file:line` inside this PR.
             sev = "fix"
 
         dedup_key = (cat, path or "", line)

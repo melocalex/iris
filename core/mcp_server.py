@@ -16,8 +16,11 @@ from agents.iris.preflight import analyze_pr
 from core import db, onboarding, review, shield
 
 
-def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def handle_tool_call(
+    name: str, arguments: dict[str, Any], *, environ: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Dispatch a single MCP tool call (pure function for easy offline testing)."""
+    env = os.environ if environ is None else environ
     if name == "preflight_pr":
         return analyze_pr(
             str(arguments.get("diff") or ""),
@@ -26,13 +29,30 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             checks=list(arguments.get("checks") or []),
         )
     if name == "validate_review":
+        touched = set(arguments.get("touched_files") or [])
+        alerts = list(arguments.get("stage0_alerts") or [])
+        truncated = bool(arguments.get("diff_truncated", False))
+        stage0_source = "caller"
+        if arguments.get("diff"):
+            # Run Stage 0 here so a manipulated model cannot simply omit the deterministic alerts.
+            stage0 = analyze_pr(
+                str(arguments["diff"]),
+                body=str(arguments.get("body") or ""),
+                checks=list(arguments.get("checks") or []),
+            )
+            alerts, truncated = stage0["alerts"], bool(stage0["diff_truncated"])
+            touched |= set(stage0["touched_files"])
+            stage0_source = "server"
         res = review.validate_review_dict(
             dict(arguments.get("review") or {}),
-            touched_files=set(arguments.get("touched_files") or []) or None,
+            touched_files=touched or None,
+            stage0_alerts=alerts,
+            diff_truncated=truncated,
         )
         return {
             "verdict": res.verdict,
             "coverage": res.coverage,
+            "stage0_source": stage0_source,
             "markdown": review.render_github_review(res),
         }
     if name == "fence_untrusted":
@@ -51,12 +71,17 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "mask_pii":
         return {"masked": shield.mask_pii(str(arguments.get("text") or ""))}
     if name == "get_my_profile":
-        person_id = str(arguments.get("person_id") or "").strip()
-        requester_id = str(arguments.get("requester_id") or "").strip()
-        is_dm = bool(arguments.get("is_dm", False))
-        if not person_id or not is_dm or requester_id != person_id:
+        # Identity comes from the MCP server's own launch config (set by the human who installed it),
+        # never from tool arguments, which the model fills in and a prompt injection can forge.
+        owner_id = str(env.get("IRIS_MCP_OWNER_ID") or "").strip()
+        if not owner_id:
+            return {"found": False, "hint": "", "reason": "owner_not_configured"}
+        claimed = str(arguments.get("person_id") or owner_id).strip()
+        is_dm = arguments.get("is_dm") is True
+        if not is_dm or claimed != owner_id:
             return {"found": False, "hint": "", "reason": "dm_owner_only"}
-        db_path = Path(arguments.get("db_path") or os.environ.get("IRIS_DB_PATH") or "store/iris.db")
+        person_id = requester_id = owner_id
+        db_path = Path(env.get("IRIS_DB_PATH") or "store/iris.db")
         if not db_path.exists():
             return {"found": False, "hint": "", "reason": "no_db"}
         conn = db.connect(db_path)
@@ -94,7 +119,23 @@ TOOL_MANIFEST = [
             "type": "object",
             "properties": {
                 "review": {"type": "object"},
+                "diff": {
+                    "type": "string",
+                    "description": "The PR's unified diff. When given, Stage 0 runs inside this tool and its alerts "
+                    "are merged in code (recommended).",
+                },
+                "body": {"type": "string"},
+                "checks": {"type": "array", "items": {"type": "object"}},
                 "touched_files": {"type": "array", "items": {"type": "string"}},
+                "stage0_alerts": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Used only without `diff`: the `alerts` from preflight_pr, as passed by the caller.",
+                },
+                "diff_truncated": {
+                    "type": "boolean",
+                    "description": "Used only without `diff`: the `diff_truncated` flag from preflight_pr.",
+                },
             },
             "required": ["review"],
         },
@@ -124,15 +165,16 @@ TOOL_MANIFEST = [
     },
     {
         "name": "get_my_profile",
-        "description": "Fetch a teammate's confirmed private communication profile (strictly DM-only and owner-only).",
+        "description": (
+            "Fetch the confirmed private communication profile of this server's configured owner "
+            "(IRIS_MCP_OWNER_ID). Only in a 1:1 DM with that owner."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "person_id": {"type": "string"},
-                "requester_id": {"type": "string"},
                 "is_dm": {"type": "boolean"},
             },
-            "required": ["person_id", "requester_id", "is_dm"],
+            "required": ["is_dm"],
         },
     },
 ]
@@ -144,11 +186,21 @@ def _jsonrpc_loop() -> None:
         line = line.strip()
         if not line:
             continue
-        req = json.loads(line)
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("request must be a JSON object")
+        except ValueError:
+            _write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+            continue
         req_id = req.get("id")
         method = req.get("method", "")
         params = req.get("params") or {}
-        if method == "initialize":
+        if "id" not in req:
+            continue  # notification (e.g. notifications/initialized): never answered
+        if method == "ping":
+            result = {}
+        elif method == "initialize":
             result = {
                 "protocolVersion": "2024-11-05",
                 "serverInfo": {"name": "iris-harness", "version": "0.1.0"},
@@ -163,9 +215,14 @@ def _jsonrpc_loop() -> None:
             except Exception as exc:
                 result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         else:
+            _write({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
             continue
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}) + "\n")
-        sys.stdout.flush()
+        _write({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def _write(message: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
 
 
 def main() -> None:

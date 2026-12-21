@@ -12,7 +12,7 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/core%20deps-0%20mandatory-2ea44f.svg" alt="Zero mandatory core deps" />
-  <img src="https://img.shields.io/badge/tests-63%20passed%20(offline)-2ea44f.svg" alt="63 offline tests passed" />
+  <img src="https://img.shields.io/badge/tests-79%20passed%20(offline)-2ea44f.svg" alt="79 offline tests passed" />
   <img src="https://img.shields.io/badge/evals-12%2F12%20synthetic-2ea44f.svg" alt="12/12 synthetic evals passing" />
   <img src="https://img.shields.io/badge/MCP-5%20tools-6f42c1.svg" alt="MCP ready" />
   <img src="https://img.shields.io/badge/PRs-welcome%20(she%20reviews)-f85149.svg" alt="PRs welcome" />
@@ -78,10 +78,13 @@ External PR titles, descriptions, diffs, comments, logs, web pages, and submitte
 | --- | --- |
 | Never merges PRs | No `merge` method exists on `GitHubApp` or any tool allowlist. |
 | Never executes PR code or edits repo files | Reviews run against diffs or read-only ephemeral snapshots. |
-| Never self-approves or dismisses `REQUEST_CHANGES` | Requires explicit operator confirmation pinned to the exact head SHA. |
+| Never self-approves or dismisses `REQUEST_CHANGES` | The model-facing `comment_on_pr` tool can only post `COMMENT` or `REQUEST_CHANGES`; an `APPROVE` needs explicit operator confirmation pinned to the exact head SHA. |
+| The model cannot override Stage 0 | Every Stage 0 alert is merged into the findings in code (`validate_review_dict(stage0_alerts=...)`), so a deterministic blocker always yields `blocker`, whatever the model returns. |
+| A blocker needs `file:line` evidence | A model finding stays a blocker only with evidence, a path among the PR's touched files, and a line; otherwise it is downgraded to `fix`. |
 | No author self-release on blocked PRs | `@iris release <sha>: <reason>` rejects PR authors (including human authors behind app PRs) and third-party edits. |
 | No secret leakage into isolated subprocesses | `IRIS_ANTHROPIC_API_KEY` stays stripped from sandboxed CLIs; logs redact tokens and PII via `core/shield.py`. |
-| Partial read cannot return `clean` | Verdict derivation in `core/review/` rejects incomplete scans as `inconclusive`. |
+| Partial read cannot return `clean` | A diff truncated by the prioritizer forces `coverage: partial`, and verdict derivation in `core/review/` turns incomplete scans into `inconclusive`. |
+| Writes go through the Action Brake | In `core/engine.py`, destructive tools become operator plans `L<n>`, writes after reading external text become drafts `C<n>`, and other writes are capped per turn and per hour. Approve with `approve L<n>` / `confirm C<n>`. |
 
 ---
 
@@ -107,7 +110,7 @@ The repository ships a 12-case offline evaluation suite in [`evals/cases.py`](ev
 Run it yourself with no API keys and no network:
 
 ```bash
-pytest                   # 63 offline unit & hygiene tests
+pytest                   # 79 offline unit & hygiene tests
 python -m evals.runner   # 12/12 synthetic multi-stack eval cases
 ```
 
@@ -125,7 +128,7 @@ pip install -e ".[yaml]"
 
 python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
-pytest                                               # Run 63 offline tests
+pytest                                               # Run 79 offline tests
 python -m evals.runner                               # Run 12-case eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 checks on any unified diff
 python -m agents.iris --run                          # Start daemon (/healthz, /readyz, /metrics)
@@ -142,12 +145,16 @@ Register `core.mcp_server` over stdio so your agent invokes Iris's deterministic
       "command": "/path/to/iris/.venv/bin/python",
       "args": ["-m", "core.mcp_server"],
       "env": {
-        "PYTHONPATH": "/path/to/iris"
+        "PYTHONPATH": "/path/to/iris",
+        "IRIS_MCP_OWNER_ID": "your-chat-user-id",
+        "IRIS_DB_PATH": "/path/to/iris/store/iris.db"
       }
     }
   }
 }
 ```
+
+`get_my_profile` only returns the profile of `IRIS_MCP_OWNER_ID`, which you set in the server's launch config; it ignores identities passed as tool arguments, because the model fills those in. Without `IRIS_MCP_OWNER_ID` the tool stays disabled. Pass the PR's `diff` (plus `body` and `checks`) to `validate_review`: the tool then runs Stage 0 itself and merges its alerts in code, so the model cannot drop a Stage 0 blocker or report a truncated diff as clean. Without `diff`, it falls back to the `stage0_alerts` / `diff_truncated` the caller passes, which is only as trustworthy as the caller (`stage0_source` in the result says which was used). `is_dm` in `get_my_profile` is still asserted by the host, not verified.
 
 See [`docs/openbot.md`](docs/openbot.md) and [`docs/integrations/antigravity.md`](docs/integrations/antigravity.md) for full setup steps.
 
