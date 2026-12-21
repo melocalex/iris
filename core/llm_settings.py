@@ -61,7 +61,11 @@ def parse_providers(
         entry = entries.get(name, {})
         upper = name.upper().replace("-", "_")
         model = env(f"{upper}_MODEL") or str(entry.get("model") or "")
-        if i == 0 and legacy_model and (model_from_env or not model):
+        # `IRIS_LLM_MODEL` names the primary's model. A YAML `llm.model` belongs to `llm.provider` and is
+        # never handed to a different provider that env reordering put first.
+        if i == 0 and legacy_model and (
+            model_from_env or (name == legacy_provider.strip().lower() and not model)
+        ):
             model = legacy_model
         out.append(
             ProviderSettings(

@@ -4,8 +4,8 @@ Stage 0 (deterministic preflight) always runs before this module. Optional layer
 order (ocr -> llm -> deep). Invariants:
 - A layer that was planned but produced nothing (missing tool, error, quota) makes coverage partial,
   so the derived verdict can never be `clean` on a review that did not happen.
-- When no layer that saw the Stage 0 alerts produced a result (Stage 0 only, OCR only), the alerts are
-  added as findings, so a deterministic blocker is never dropped.
+- Stage 0 alerts are always added as findings (a floor), so no layer can drop or downgrade a
+  deterministic blocker.
 - The merged dict is still validated by `core.review.validate_review_dict`; the verdict is derived in code.
 """
 from __future__ import annotations
@@ -37,11 +37,16 @@ def plan_layers(
     touched_files: list[str] | set[str],
     risk_reasons: list[str],
 ) -> LayerPlan:
-    """Resolve the layers for one PR. The first override whose repo and paths match wins."""
+    """Resolve the layers for one PR. The first override whose repo and paths match wins.
+
+    A path-scoped override matches only when *every* touched file matches one of its globs, so a PR
+    author cannot pull a whole PR under a lighter override by adding one file in that path.
+    """
     layers, when = cfg.layers, cfg.deep_when
+    files = list(touched_files)
     for ov in cfg.overrides:
         repo_ok = fnmatchcase(repo, ov.repo)
-        paths_ok = not ov.paths or any(fnmatchcase(f, g) for f in touched_files for g in ov.paths)
+        paths_ok = not ov.paths or (bool(files) and all(any(fnmatchcase(f, g) for g in ov.paths) for f in files))
         if repo_ok and paths_ok:
             layers = ov.layers if ov.layers is not None else layers
             when = ov.deep_when or when
@@ -114,8 +119,9 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
         engine_notes.extend(f"{layer}: {f}" for f in failures)
 
     merged = _merge([out for _, _, out in outputs])
-    if not any(engine.sees_stage0 for _, engine, _ in outputs):
-        merged["findings"] = stage0_findings(list(ctx.stage0.get("alerts") or [])) + merged["findings"]
+    # Stage 0 floor: deterministic alerts are always findings, whatever a model layer returned, so a
+    # model can never drop or downgrade a Stage 0 blocker.
+    merged["findings"] = stage0_findings(list(ctx.stage0.get("alerts") or [])) + merged["findings"]
     if not outputs:
         gaps.insert(0, "Only the Stage 0 deterministic preflight ran; no review layer produced a result.")
     if gaps:

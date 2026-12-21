@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -182,18 +183,26 @@ class FakeAdapter:
 class FallbackAdapter:
     """Ordered provider chain. Moves to the next provider on credit/availability errors.
 
-    Provider-native tool messages cannot be replayed to a provider with another wire format, so once
-    a turn has tool-call history only providers sharing the active provider's wire format are tried.
-    `provider`/`model` always reflect the provider that answered last (the engine reads them for
-    message formatting, cost, and usage records).
+    Provider-native tool messages cannot be replayed to a provider with another wire format, so once the
+    messages carry tool-call history only providers with that wire format are tried (read from the
+    messages, not from shared state). `provider`/`model` reflect the provider that answered last in the
+    calling thread (the engine reads them for message formatting, cost, and usage records).
     """
 
     def __init__(self, adapters: list[ModelAdapter]) -> None:
         if not adapters:
             raise ValueError("FallbackAdapter needs at least one adapter")
         self.adapters = list(adapters)
-        self._active: ModelAdapter = self.adapters[0]
-        self.errors: list[str] = []
+        # Watcher workers share one chain: the active provider and last errors are per thread.
+        self._local = threading.local()
+
+    @property
+    def _active(self) -> ModelAdapter:
+        return getattr(self._local, "active", self.adapters[0])
+
+    @property
+    def errors(self) -> list[str]:
+        return list(getattr(self._local, "errors", []))
 
     @property
     def provider(self) -> str:
@@ -211,11 +220,8 @@ class FallbackAdapter:
         *,
         max_tokens: int,
     ) -> ModelResponse:
-        if _has_tool_history(messages):
-            wire = wire_format(self._active.provider)
-            candidates = [a for a in self.adapters if a is self._active or (wire and wire_format(a.provider) == wire)]
-        else:
-            candidates = self.adapters
+        wire = _history_wire(messages)
+        candidates = [a for a in self.adapters if wire is None or wire_format(a.provider) == wire]
         errors: list[str] = []
         only_credit = True
         for adapter in candidates:
@@ -225,25 +231,28 @@ class FallbackAdapter:
                 only_credit = only_credit and isinstance(exc, CreditExhaustedError)
                 errors.append(f"{adapter.provider}: {secrets.redact(str(exc))[:200]}")
                 continue
-            self._active = adapter
-            self.errors = errors
+            self._local.active = adapter
+            self._local.errors = errors
             return resp
-        self.errors = errors
+        self._local.errors = errors
+        if not candidates:
+            raise ProviderUnavailableError(f"No provider in the chain speaks the {wire!r} tool-call format")
         if only_credit:
             raise CreditExhaustedError("All LLM providers are out of credits: " + "; ".join(errors))
         raise ProviderUnavailableError("All LLM providers failed: " + "; ".join(errors))
 
 
-def _has_tool_history(messages: list[dict[str, Any]]) -> bool:
+def _history_wire(messages: list[dict[str, Any]]) -> str | None:
+    """Wire format already committed to by tool-call history in `messages` (None when there is none)."""
     for m in messages:
         if m.get("role") == "tool" or m.get("tool_calls"):
-            return True
+            return WIRE_OPENAI
         content = m.get("content")
         if isinstance(content, list) and any(
             isinstance(b, dict) and b.get("type") in ("tool_use", "tool_result") for b in content
         ):
-            return True
-    return False
+            return WIRE_ANTHROPIC
+    return None
 
 
 # --------------------------------------------------------------------------------------------

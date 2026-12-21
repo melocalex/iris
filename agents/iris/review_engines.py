@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from core import claude_cli, shield
+from core import claude_cli, secrets, shield
 from core.config import AgentConfig
 from core.llm_adapters import ModelAdapter
 
@@ -42,9 +42,6 @@ class ReviewContext:
 
 class ReviewEngine(Protocol):
     name: str
-    # True when the engine is shown Stage 0 alerts (they are in its prompt). Engines that never see them
-    # (OCR) get the deterministic alerts added to their result so no Stage 0 finding is lost.
-    sees_stage0: bool
 
     def review(self, ctx: ReviewContext) -> dict[str, Any]: ...
 
@@ -63,7 +60,6 @@ class LLMEngine:
     """Native review through any chat provider (or a FallbackAdapter chain)."""
 
     name = "llm"
-    sees_stage0 = True
 
     def __init__(self, adapter: ModelAdapter, *, max_tokens: int = 4096) -> None:
         self.adapter = adapter
@@ -82,7 +78,6 @@ class LLMEngine:
 class FnEngine:
     """Wraps a caller-supplied `review_fn(prompt, stage0) -> dict` (tests, custom engines)."""
 
-    sees_stage0 = True
 
     def __init__(self, fn: Callable[[str, dict[str, Any]], dict[str, Any]], *, name: str = "custom") -> None:
         self.fn = fn
@@ -102,12 +97,21 @@ class OCREngine:
     """Open Code Review on a sanitized two-commit snapshot. It never sees Stage 0 alerts."""
 
     name = "ocr"
-    sees_stage0 = False
 
-    def __init__(self, *, rule_file: Path | None = None, explicit_bin: str = "", model: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        rule_file: Path | None = None,
+        explicit_bin: str = "",
+        model: str = "",
+        provider_key_name: str = "",
+        provider_key_value: str = "",
+    ) -> None:
         self.rule_file = rule_file or _REVIEWER_RULES
         self.explicit_bin = explicit_bin
         self.model = model
+        self.provider_key_name = provider_key_name
+        self.provider_key_value = provider_key_value
 
     def review(self, ctx: ReviewContext) -> dict[str, Any]:
         from .ocr_engine import run_ocr_review
@@ -123,6 +127,8 @@ class OCREngine:
             rule_file=self.rule_file,
             explicit_bin=self.explicit_bin,
             model=self.model,
+            provider_key_name=self.provider_key_name,
+            provider_key_value=self.provider_key_value,
         )
 
 
@@ -130,7 +136,6 @@ class ClaudeCLIEngine:
     """Deep read-only audit with the local Claude Code CLI inside an ephemeral `git archive` snapshot."""
 
     name = "claude_cli"
-    sees_stage0 = True
 
     def __init__(
         self,
@@ -179,7 +184,6 @@ class AntigravityEngine:
     """Deep read-only audit through the optional `google-antigravity` SDK (diff only, no snapshot)."""
 
     name = "antigravity"
-    sees_stage0 = True
 
     def review(self, ctx: ReviewContext) -> dict[str, Any]:
         from .antigravity_engine import run_antigravity_review
@@ -193,6 +197,20 @@ class AntigravityEngine:
             diff=str(ctx.stage0.get("prioritized_diff") or ctx.diff),
             stage0_alerts=list(ctx.stage0.get("alerts") or []),
         )
+
+
+def _ocr_credentials(cfg: AgentConfig, environ: dict[str, str] | None) -> dict[str, str]:
+    """OCR calls a model itself: hand it the first keyed provider's key under the conventional unprefixed
+    name (e.g. `ANTHROPIC_API_KEY`), only inside OCR's isolated subprocess environment."""
+    for settings in cfg.llm.active_providers:
+        env_name = cfg.llm.api_key_env(cfg.prefix, settings.name)
+        value = secrets.get_secret(env_name, environ=environ) if env_name else None
+        if value:
+            return {
+                "provider_key_name": f"{settings.name.upper().replace('-', '_')}_API_KEY",
+                "provider_key_value": value,
+            }
+    return {}
 
 
 # Plug-in engines: name -> factory(cfg) returning an engine, or None when it does not apply to this config.
@@ -209,6 +227,7 @@ def build_engines(
     adapter: ModelAdapter | None = None,
     ocr_rule_file: Path | None = None,
     snapshot_root: Path | None = None,
+    environ: dict[str, str] | None = None,
 ) -> dict[str, ReviewEngine]:
     """Instantiate every engine this config allows. Missing tools fail at review time, not at boot.
 
@@ -217,7 +236,7 @@ def build_engines(
     engines: dict[str, ReviewEngine] = {}
     if adapter is not None:
         engines["llm"] = LLMEngine(adapter)
-    engines["ocr"] = OCREngine(rule_file=ocr_rule_file)
+    engines["ocr"] = OCREngine(rule_file=ocr_rule_file, **_ocr_credentials(cfg, environ))
     if cfg.enable_claude_cli:
         root = snapshot_root or Path(cfg.workspace_dir or tempfile.gettempdir()) / "snapshots"
         engines["claude_cli"] = ClaudeCLIEngine(

@@ -35,6 +35,11 @@ Common setups:
 - **Stage 0 only (no LLM at all):** `layers: [stage0]` plus `llm.enabled: false`
 - **LLM always, deep audit on risky PRs:** `layers: [llm, deep]` with `deep.when: risk`
 
+A path-scoped override applies only when **every** file in the PR matches one of its `paths`. A PR author
+cannot pull a whole PR under a lighter override by adding one file there. To escalate risky paths, use
+`deep.when: risk`: it fires when any touched file is risky (auth, payments, migrations, CI) or the diff is
+large.
+
 Env overrides: `IRIS_REVIEW_LAYERS=ocr,llm`, `IRIS_REVIEW_DEEP_ENGINES=antigravity`,
 `IRIS_REVIEW_DEEP_WHEN=always`. The legacy `review.engine: native|ocr` still works and maps to
 `layers: [llm]` / `layers: [ocr]` when `review.layers` is not set. `override.paths` patterns use
@@ -48,8 +53,8 @@ Env overrides: `IRIS_REVIEW_LAYERS=ocr,llm`, `IRIS_REVIEW_DEEP_ENGINES=antigravi
   failed) makes coverage `partial`, so the verdict cannot be `clean`.
 - **Stage 0 alone is never `clean`.** With zero alerts it is `inconclusive` (no operator approval
   prompt); with alerts, they become findings and set the verdict.
-- **No Stage 0 finding is dropped.** When no layer that was shown the Stage 0 alerts produced a result
-  (Stage 0 only, OCR only), the alerts are added as findings with deterministic evidence.
+- **No Stage 0 finding is dropped.** Stage 0 alerts are always added as findings with deterministic
+  evidence, whatever a layer returned, so no model can drop or downgrade a deterministic blocker.
   Alerts on the same file and category are grouped at the highest severity.
 - When several layers run, findings are concatenated with layer-prefixed ids (`L1.A1`, `L2.A1`). The
   summary comes from the deepest layer that ran.
@@ -71,6 +76,10 @@ result = execute_pr_review(
 )
 ```
 
+OCR calls a model itself. It receives the first enabled provider's key, under its conventional unprefixed
+name (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...), and only inside its isolated subprocess environment.
+The Claude Code CLI never receives any provider key; it uses its own login.
+
 The `ocr` and `claude_cli` engines need `clone`, the local object clone used to export snapshots.
 Without it, those layers report a coverage gap instead of failing the review.
 
@@ -88,7 +97,6 @@ from agents.iris.review_engines import register_engine
 
 class SemgrepEngine:
     name = "semgrep"
-    sees_stage0 = False        # it does not read Stage 0 alerts, so they are added to its result
 
     def review(self, ctx):     # ctx: ReviewContext (diff, prompt, clone, head/base SHA, Stage 0)
         return {"coverage": "complete", "findings": [...]}

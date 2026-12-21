@@ -167,6 +167,19 @@ def test_fallback_never_switches_wire_format_mid_tool_loop() -> None:
     assert openai.calls == 0
 
 
+def test_fallback_active_provider_is_per_thread() -> None:
+    import threading
+
+    first = engine.FakeAdapter(provider="anthropic", script=[llm_adapters.ProviderUnavailableError("down")])
+    second = engine.FakeAdapter(provider="openai", script=[engine.ModelResponse(text="ok")])
+    chain = llm_adapters.FallbackAdapter([first, second])
+    seen: list[str] = []
+    worker = threading.Thread(target=lambda: (chain.call("s", [], [], max_tokens=1), seen.append(chain.provider)))
+    worker.start()
+    worker.join()
+    assert seen == ["openai"] and chain.provider == "anthropic"
+
+
 def test_build_adapter_returns_chain_and_rejects_disabled_llm() -> None:
     cfg = _cfg([config.ProviderSettings("ollama"), config.ProviderSettings("fake")])
     chain = llm_adapters.build_adapter(cfg, environ={})
@@ -194,6 +207,14 @@ def test_provider_chain_from_env_and_prod_guard() -> None:
     assert cfg.llm.provider == "anthropic" and cfg.llm.model == "claude-custom"
     assert cfg.llm.api_key_env("IRIS", "openai") == "IRIS_OPENAI_API_KEY"
     assert cfg.prod_errors() and "fake" in cfg.prod_errors()[0]
+
+
+def test_yaml_model_is_never_handed_to_another_provider() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "iris.yml"
+        path.write_text("llm:\n  provider: anthropic\n  model: claude-sonnet-4-5\n", encoding="utf-8")
+        cfg = config.AgentConfig.from_sources(yaml_path=path, environ={"IRIS_LLM_PROVIDERS": "openai,anthropic"})
+    assert [(p.name, p.model) for p in cfg.llm.providers] == [("openai", "gpt-6.2-sol"), ("anthropic", "claude-sonnet-4-5")]
 
 
 def test_provider_chain_from_yaml_and_layers() -> None:
@@ -243,15 +264,18 @@ def test_plan_layers_overrides_and_risk_gate() -> None:
     assert risky.layers == ("llm", "deep") and risky.deep_engines == ("claude_cli", "antigravity")
     assert plan_layers(cfg, repo="org/docs", touched_files=["a.md"], risk_reasons=["x"]).layers == ("ocr",)
     assert plan_layers(cfg, repo="org/api", touched_files=["infra/main.tf"], risk_reasons=[]).layers == ("llm", "deep")
+    # A path override needs every touched file inside its paths: one decoy file cannot relabel a PR.
+    light = ReviewLayersConfig(layers=("llm", "deep"), deep_when="always", overrides=(LayerOverride(paths=("docs/*",), layers=()),))
+    assert plan_layers(light, repo="r", touched_files=["docs/a.md"], risk_reasons=[]).layers == ()
+    assert plan_layers(light, repo="r", touched_files=["docs/a.md", "src/pay.py"], risk_reasons=[]).layers == ("llm", "deep")
     never = ReviewLayersConfig(layers=("deep",), deep_when="never")
     assert plan_layers(never, repo="r", touched_files=[], risk_reasons=["x"]).layers == ()
 
 
 class _Engine:
-    def __init__(self, name: str, result: dict | Exception, *, sees_stage0: bool = True) -> None:
+    def __init__(self, name: str, result: dict | Exception) -> None:
         self.name = name
         self.result = result
-        self.sees_stage0 = sees_stage0
         self.calls = 0
 
     def review(self, ctx):
@@ -285,12 +309,14 @@ def test_stage0_alerts_on_same_file_are_grouped_at_highest_severity() -> None:
     assert "CREATE INDEX" in findings[0]["claim"] and "NOT NULL" in findings[0]["claim"]
 
 
-def test_ocr_only_layer_gets_stage0_floor_and_llm_layer_does_not() -> None:
-    ocr = _Engine("ocr", {"coverage": "complete", "findings": []}, sees_stage0=False)
+def test_stage0_floor_survives_every_layer() -> None:
+    ocr = _Engine("ocr", {"coverage": "complete", "findings": []})
     out = run_layers(LayerPlan(("ocr",)), {"ocr": ocr}, _ctx([BLOCKER_ALERT]))
     assert out["findings"][0]["id"] == "S1" and out["layers_run"] == ["ocr:ocr"]
-    llm = _Engine("llm", {"coverage": "complete", "findings": []})
-    assert run_layers(LayerPlan(("llm",)), {"llm": llm}, _ctx([BLOCKER_ALERT]))["findings"] == []
+    # A model layer that "forgets" or downgrades the Stage 0 blocker cannot remove it.
+    llm = _Engine("llm", {"coverage": "complete", "findings": [], "summary": "looks fine"})
+    out = run_layers(LayerPlan(("llm",)), {"llm": llm}, _ctx([BLOCKER_ALERT]))
+    assert review.validate_review_dict(out, touched_files={"m.sql"}).verdict == "blocker"
 
 
 def test_failed_or_missing_layer_forces_partial_coverage() -> None:
@@ -336,6 +362,6 @@ def test_execute_pr_review_layered_stage0_only_and_ocr_override() -> None:
             checks=[], reviewer_prompt="r",
             review_fn=lambda prompt, s0: llm_calls.append(prompt) or {"coverage": "complete", "findings": []},
             layers_config=ReviewLayersConfig(layers=("llm",), overrides=(LayerOverride(repo="org/api", layers=("ocr",)),)),
-            engines={"ocr": _Engine("ocr", {"coverage": "complete", "findings": []}, sees_stage0=False)},
+            engines={"ocr": _Engine("ocr", {"coverage": "complete", "findings": []})},
         )
         assert res["verdict"] == "clean" and llm_calls == []

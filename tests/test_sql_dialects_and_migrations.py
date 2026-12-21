@@ -185,3 +185,20 @@ def test_preflight_uses_configured_dialect_and_skips_test_reminder_for_migration
         "+ops = [migrations.AddField('p', 'memo', models.TextField(null=True))]\n"
     )
     assert analyze_pr(django_diff)["alerts"] == []
+
+
+def test_ddl_inside_blocks_is_still_checked() -> None:
+    do_block = "DO $$ BEGIN ALTER TABLE t ADD COLUMN c int NOT NULL; END $$;"
+    assert "NOT NULL" in _msgs(analyze_sql_migration("m.sql", do_block, "postgres"))
+    tsql = "BEGIN TRAN\nALTER TABLE T DROP COLUMN legacy\nCOMMIT\nGO\n"
+    assert "DROP" in _msgs(analyze_sql_migration("m.sql", tsql, "sqlserver"))
+    fn = "CREATE FUNCTION f() RETURNS void AS $$ BEGIN ALTER TABLE t RENAME COLUMN a TO b; END $$ LANGUAGE plpgsql;"
+    assert "Renaming" in _msgs(analyze_sql_migration("m.sql", fn, "postgres"))
+
+
+def test_spoofed_dialect_hints_cannot_remove_blockers() -> None:
+    sql = "-- `x` ENGINE=InnoDB AUTO_INCREMENT\nALTER TABLE accounts ALTER COLUMN region SET NOT NULL;"
+    assert detect_dialect("migrations/001_add_oracle_prices.sql", sql) is None
+    for path in ("migrations/001_add_oracle_prices.sql", "db/mysql/001.sql"):
+        assert "blocker:" in _msgs(analyze_sql_migration(path, sql))
+

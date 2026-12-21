@@ -15,7 +15,7 @@ _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-4-5",
     "openrouter": "anthropic/claude-sonnet-4.5",
-    "openai": "gpt-5",
+    "openai": "gpt-6.2-sol",
     "gemini": "gemini-3.8-flash",
     "ollama": "qwen2.5-coder",
     "fake": "fake-deterministic",

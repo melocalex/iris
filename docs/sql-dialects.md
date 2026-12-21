@@ -13,7 +13,11 @@ Stage 0 checks schema migrations for rolling-deploy and lock hazards before any 
 | Oracle | `oracle`, `plsql` | `CREATE INDEX` without `ONLINE`; constraints without `ENABLE NOVALIDATE`; `MODIFY` on populated columns |
 
 Generic rules apply to every dialect: `ADD [COLUMN] ... NOT NULL` without `DEFAULT` (blocker; identity,
-auto-increment and generated columns are exempt), `DROP COLUMN/TABLE` (blocker), `RENAME` (blocker).
+auto-increment and generated columns are exempt), `DROP COLUMN/TABLE` (blocker), `RENAME` (blocker), and
+the PostgreSQL-syntax blockers (`SET NOT NULL`, enum `RENAME VALUE`, `DROP TYPE`). A wrong or spoofed
+dialect guess can therefore only change dialect-specific `fix` rules, never remove a blocker.
+`ALTER TABLE` is found anywhere in a statement, including DDL inside `DO $$ ... $$` blocks and T-SQL
+transactions.
 
 Rules that depend on the edition or version (online index builds, MySQL INSTANT/INPLACE support) are
 `fix`, never `blocker`, because a blocker becomes `REQUEST_CHANGES` on GitHub.
@@ -25,8 +29,8 @@ blocks; PostgreSQL dollar-quoted bodies.
 ## How the dialect is chosen
 
 1. `config/preflight.yml` → `sql.dialect_paths` (first `path_regex` match), then `sql.dialect`.
-2. Path segments such as `db/mysql/`, `migrations_sqlite/`, `mssql/`, `oracle/`.
-3. Syntax hints (backticks + `ENGINE=` → MySQL, `AUTOINCREMENT`/`PRAGMA` → SQLite, `GO`/`NVARCHAR(`
+2. Directory names such as `db/mysql/`, `migrations_sqlite/`, `mssql/`, `oracle/`. File names never count.
+3. Syntax hints, ignoring comments and string literals (backticks + `ENGINE=` → MySQL, `AUTOINCREMENT`/`PRAGMA` → SQLite, `GO`/`NVARCHAR(`
    → SQL Server, `VARCHAR2`/`/` → Oracle, `CONCURRENTLY`/`$$`/`::` → PostgreSQL). Ties are ignored.
 4. PostgreSQL.
 

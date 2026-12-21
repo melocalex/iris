@@ -169,17 +169,25 @@ _ALTER_TABLE_RE = re.compile(
 
 
 def alter_table_actions(stmt: str) -> list[str]:
-    """Return the comma-separated actions of an ALTER TABLE (Oracle `ADD (a ..., b ...)` is expanded)."""
-    m = _ALTER_TABLE_RE.match(stmt)
-    if not m:
-        return []
+    """Return the comma-separated actions of every ALTER TABLE in `stmt`.
+
+    ALTER TABLE is found anywhere, not only at the start, so DDL inside a PostgreSQL `DO $$ ... $$` block,
+    a function body, or a T-SQL `BEGIN TRAN ... COMMIT` batch is still checked. Oracle
+    `ADD (a ..., b ...)` is expanded into one action per column.
+    """
     actions: list[str] = []
-    for action in _split_top_level(m.group(1)):
-        inner = re.match(r"^(ADD|MODIFY)\s*\((.*)\)$", action, re.I | re.S)
-        if inner:
-            actions.extend(f"{inner.group(1)} {part}" for part in _split_top_level(inner.group(2)))
-        else:
-            actions.append(action)
+    for start in re.finditer(r"\bALTER\s+TABLE\b", stmt, re.I):
+        segment = stmt[start.start():].split(";", 1)[0].strip()
+        segment = re.split(r"\s+END\b", segment, maxsplit=1, flags=re.I)[0]
+        m = _ALTER_TABLE_RE.match(segment)
+        if not m:
+            continue
+        for action in _split_top_level(m.group(1)):
+            inner = re.match(r"^(ADD|MODIFY)\s*\((.*)\)$", action, re.I | re.S)
+            if inner:
+                actions.extend(f"{inner.group(1)} {part}" for part in _split_top_level(inner.group(2)))
+            else:
+                actions.append(action)
     return actions
 
 
@@ -213,18 +221,20 @@ def _generic_rules(stmt: str, actions: list[str]) -> list[tuple[str, str]]:
             renames = True
     if renames:
         out.append(("blocker", "Renaming a column, table, or enum value breaks older replicas during rolling deploy."))
-    return out
-
-
-def _postgres_rules(stmt: str, actions: list[str]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    upper = stmt.upper()
+    # PostgreSQL-syntax blockers run for every dialect: the syntax cannot occur elsewhere (no false
+    # positives), and a guessed dialect must never switch a blocker off.
     if "ALTER COLUMN" in upper and "SET NOT NULL" in upper:
         out.append(("blocker", "ALTER COLUMN ... SET NOT NULL takes a heavy lock and can fail older replicas during rollout."))
     if "ALTER TYPE" in upper and "RENAME VALUE" in upper:
         out.append(("blocker", "Renaming a column, table, or enum value breaks older replicas during rolling deploy."))
     if re.search(r"\bDROP\s+TYPE\b", upper):
         out.append(("blocker", "DROP TYPE in a single migration breaks older running replicas; use expand-contract."))
+    return out
+
+
+def _postgres_rules(stmt: str, actions: list[str]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    upper = stmt.upper()
     if "ALTER COLUMN" in upper and re.search(r"\b(?:SET\s+DATA\s+)?TYPE\b", upper):
         out.append(("fix", "ALTER COLUMN TYPE can rewrite the table under ACCESS EXCLUSIVE lock on hot tables."))
     if re.search(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b", upper) and "CONCURRENTLY" not in upper:
@@ -237,8 +247,9 @@ def _postgres_rules(stmt: str, actions: list[str]) -> list[tuple[str, str]]:
 def _mysql_rules(stmt: str, actions: list[str]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     upper = stmt.upper()
-    pinned = re.search(r"\bALGORITHM\s*=\s*(?:INPLACE|INSTANT)\b", upper) and re.search(r"\bLOCK\s*=\s*NONE\b", upper)
-    if pinned:
+    instant = re.search(r"\bALGORITHM\s*=\s*INSTANT\b", upper)
+    inplace_no_lock = re.search(r"\bALGORITHM\s*=\s*INPLACE\b", upper) and re.search(r"\bLOCK\s*=\s*NONE\b", upper)
+    if instant or inplace_no_lock:
         return out  # MySQL refuses the statement instead of silently falling back to a blocking copy
     if any(re.match(r"^(?:MODIFY|CHANGE)\b", a, re.I) for a in actions):
         out.append(("fix", "MODIFY/CHANGE COLUMN usually needs ALGORITHM=COPY (table rebuild, writes blocked). "
@@ -305,8 +316,8 @@ def analyze_sql_migration(path: str, sql: str, dialect: str | None = None) -> li
     label = DISPLAY[d]
     findings: list[dict[str, str]] = []
     for stmt in split_sql_statements(sql, d):
-        if _PLSQL_START_RE.match(stmt):
-            continue  # procedural bodies are not schema changes
+        if d == "oracle" and _PLSQL_START_RE.match(stmt):
+            continue  # Oracle PL/SQL units (procedures, packages, triggers) are not schema changes
         actions = alter_table_actions(stmt)
         for severity, message in _generic_rules(stmt, actions) + _DIALECT_RULES[d](stmt, actions):
             if d != DEFAULT_DIALECT and "(PostgreSQL)" not in message:

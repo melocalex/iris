@@ -24,7 +24,7 @@ llm:
   #   - name: anthropic
   #     model: claude-sonnet-4-5
   #   - name: openai
-  #     model: gpt-5
+  #     model: gpt-6.2-sol
   #   - name: ollama
   #     model: qwen2.5-coder
   #     base_url: http://127.0.0.1:11434/v1
@@ -43,7 +43,7 @@ review:
   review_drafts: false
   post_merge: true            # Review PRs merged before review completed
   require_approval_dm: false
-  engine: native              # legacy: native = layers [llm], ocr = layers [ocr]
+  # engine: native            # legacy (ignored when `layers` is set): native = [llm], ocr = [ocr]
   enable_claude_cli: true     # Allows the `claude_cli` deep engine; must be false in prod
   # Layers after the always-on Stage 0 preflight (docs/review-layers.md): ocr | llm | deep
   layers: [stage0, llm]

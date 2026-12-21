@@ -2,8 +2,9 @@
 
 ## Unreleased
 - **LLM providers:** registry with built-in `anthropic`, `openai`, `openrouter`, `gemini` (OpenAI-compatible endpoint), `ollama` (local, no key) and `fake`; ordered fallback chain (`llm.providers`) with per-provider on/off, model and base URL, `IRIS_LLM_PROVIDERS` / `IRIS_LLM_DISABLED` / `IRIS_LLM_ENABLED`. Fallback only on credit/availability errors and never switches wire format mid tool loop. Prod refuses `fake` anywhere in the chain.
-- **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; Stage 0 alerts become findings when no layer saw them. `review.engine` still works.
+- **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; Stage 0 alerts are always findings (a model cannot drop them); path overrides apply only when every touched file matches. `review.engine` still works.
 - **Multi-database Stage 0:** dialect-aware SQL splitter and rules for PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and Oracle (config > path > syntax > PostgreSQL); Django, Alembic, Rails, Prisma schema and Liquibase migration analyzers.
+- DDL inside `DO $$` blocks, functions and T-SQL transactions is checked; dialect detection ignores file names, comments and strings, and expand-contract blockers apply to every dialect. Gemini API keys are redacted.
 - Eval suite grows to 26 cases (per-dialect hazards plus clean controls). New `antigravity` optional extra.
 
 ## 0.1.0 (2026-12-21)

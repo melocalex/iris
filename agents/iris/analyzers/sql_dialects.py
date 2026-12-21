@@ -74,12 +74,23 @@ _SYNTAX_HINTS: dict[str, tuple[re.Pattern[str], ...]] = {
 }
 
 
+_COMMENTS_AND_STRINGS_RE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.S)
+
+
 def detect_dialect(path: str, sql: str) -> str | None:
-    """Guess the dialect from path segments, then from syntax. Returns None when there is no clear winner."""
-    m = _PATH_HINT_RE.search(path or "")
+    """Guess the dialect from directory names, then from syntax. Returns None when there is no clear winner.
+
+    Only directories count (never the file name), and comments and string literals are ignored, so a
+    PR author cannot change which rules run by naming a file `..._oracle.sql` or writing a comment.
+    Expand-contract blockers (NOT NULL without DEFAULT, DROP, RENAME, SET NOT NULL) apply to every dialect,
+    so a wrong guess can only change dialect-specific lock rules.
+    """
+    directory = (path or "").rsplit("/", 1)[0] if "/" in (path or "") else ""
+    m = _PATH_HINT_RE.search(directory)
     if m:
         return normalize_dialect(m.group(1))
-    scores = {d: sum(1 for p in pats if p.search(sql or "")) for d, pats in _SYNTAX_HINTS.items()}
+    code = _COMMENTS_AND_STRINGS_RE.sub(" ", sql or "")
+    scores = {d: sum(1 for p in pats if p.search(code)) for d, pats in _SYNTAX_HINTS.items()}
     best = max(scores.values())
     if best == 0:
         return None

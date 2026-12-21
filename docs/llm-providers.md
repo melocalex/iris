@@ -28,7 +28,7 @@ llm:
     - name: anthropic
       model: claude-sonnet-4-5
     - name: openai
-      model: gpt-5
+      model: gpt-6.2-sol
     - name: ollama
       model: qwen2.5-coder
       base_url: http://gpu-box:11434/v1
