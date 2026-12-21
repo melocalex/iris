@@ -24,6 +24,13 @@ class CapabilityMap:
     ignore: tuple[str, ...] = ()
 
 
+def _normalize_rel_path(raw: str) -> str:
+    norm = raw.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
 def load_capability_map(repo: str, yaml_path: Path) -> CapabilityMap:
     data = load_yaml_file(yaml_path)
     caps: list[Capability] = []
@@ -37,10 +44,10 @@ def load_capability_map(repo: str, yaml_path: Path) -> CapabilityMap:
                 what=str(val.get("what") or ""),
                 stakes=str(val.get("stakes") or ""),
                 spans=tuple(str(s) for s in (val.get("spans") or [])),
-                paths=tuple(str(p).lstrip("./") for p in (val.get("paths") or [])),
+                paths=tuple(_normalize_rel_path(str(p)) for p in (val.get("paths") or [])),
             )
         )
-    ignore = tuple(str(p).lstrip("./") for p in (data.get("ignore") or []))
+    ignore = tuple(_normalize_rel_path(str(p)) for p in (data.get("ignore") or []))
     return CapabilityMap(repo=repo, capabilities=tuple(caps), ignore=ignore)
 
 
@@ -49,7 +56,7 @@ def map_files(cap_map: CapabilityMap, files: list[str]) -> tuple[dict[str, list[
     mapped: dict[str, list[str]] = {}
     unmapped: list[str] = []
     for raw in files:
-        path = raw.replace("\\", "/").lstrip("./")
+        path = _normalize_rel_path(raw)
         if any(path.startswith(ig) for ig in cap_map.ignore):
             continue
         best_key: str | None = None
