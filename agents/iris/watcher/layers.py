@@ -4,8 +4,8 @@ Stage 0 (deterministic preflight) always runs before this module. Optional layer
 order (ocr -> llm -> deep). Invariants:
 - A layer that was planned but produced nothing (missing tool, error, quota) makes coverage partial,
   so the derived verdict can never be `clean` on a review that did not happen.
-- Stage 0 alerts are always added as findings (a floor), so no layer can drop or downgrade a
-  deterministic blocker.
+- Stage 0 alerts are not merged here: `review_runner` passes them to `validate_review_dict(stage0_alerts=...)`,
+  which adds them as findings in code, so no layer can drop or downgrade a deterministic blocker.
 - The merged dict is still validated by `core.review.validate_review_dict`; the verdict is derived in code.
 """
 from __future__ import annotations
@@ -62,40 +62,6 @@ def plan_layers(
 _SEV_RANK = {"blocker": 0, "fix": 1, "suggestion": 2}
 
 
-def stage0_findings(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert Stage 0 alerts into findings with deterministic evidence.
-
-    Alerts sharing (category, path) are grouped into one finding at the highest severity: the review
-    validator de-duplicates on (category, path, line), and Stage 0 alerts carry no line, so separate
-    findings would silently drop all but the first (possibly a blocker).
-    """
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
-    for alert in alerts:
-        path = alert.get("path")
-        sev = str(alert.get("severity") or "fix")
-        cat = str(alert.get("category") or "pattern")
-        msg = str(alert.get("message") or "")
-        group = groups.get((cat, path or ""))
-        if group is None:
-            groups[(cat, path or "")] = {
-                "id": f"S{len(groups) + 1}",
-                "severity": sev,
-                "category": cat,
-                "claim": msg,
-                "mechanism": "Deterministic Stage 0 structural analyzer.",
-                "path": path,
-                # Analyzers only see added lines, so their line numbers are not file lines.
-                "line": None,
-                "evidence": f"Stage 0 analyzer on `{path}`" if path else "Stage 0 analyzer (PR metadata / CI checks)",
-            }
-            continue
-        if msg and msg not in group["claim"]:
-            group["claim"] = f"{group['claim']} {msg}".strip()
-        if _SEV_RANK.get(sev, 9) < _SEV_RANK.get(group["severity"], 9):
-            group["severity"] = sev
-    return list(groups.values())
-
-
 def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewContext) -> dict[str, Any]:
     """Run planned layers (deep tries its engines in order) and merge into one review dict."""
     outputs: list[tuple[str, ReviewEngine, dict[str, Any]]] = []
@@ -120,11 +86,8 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
         engine_notes.extend(f"{layer}: {f}" for f in failures)
 
     merged = _merge([out for _, _, out in outputs])
-    # Stage 0 floor: deterministic alerts are always findings, whatever a model layer returned, so a
-    # model can never drop or downgrade a Stage 0 blocker.
-    merged["findings"] = stage0_findings(list(ctx.stage0.get("alerts") or [])) + merged["findings"]
-    # The validator keeps the first finding per (category, path, line). Order by severity so a `fix`
-    # from an earlier layer can never shadow a `blocker` that a later layer found on the same line.
+    # Most severe first, whatever the layer order: a `fix` from an earlier layer must never shadow a
+    # `blocker` a later layer found on the same line (the validator also keeps the more severe one).
     merged["findings"] = sorted(merged["findings"], key=_severity_rank)
     if not outputs:
         gaps.insert(0, "Only the Stage 0 deterministic preflight ran; no review layer produced a result.")

@@ -53,9 +53,11 @@ Env overrides: `IRIS_REVIEW_LAYERS=ocr,llm`, `IRIS_REVIEW_DEEP_ENGINES=antigravi
   failed) makes coverage `partial`, so the verdict cannot be `clean`.
 - **Stage 0 alone is never `clean`.** With zero alerts it is `inconclusive` (no operator approval
   prompt); with alerts, they become findings and set the verdict.
-- **No Stage 0 finding is dropped.** Stage 0 alerts are always added as findings with deterministic
-  evidence, whatever a layer returned, so no model can drop or downgrade a deterministic blocker.
-  Alerts on the same file and category are grouped at the highest severity.
+- **No Stage 0 finding is dropped.** `validate_review_dict(stage0_alerts=...)` adds every Stage 0 alert
+  as a finding in code, whatever a layer returned, so no model can drop or downgrade a deterministic
+  blocker. Layers never add Stage 0 findings themselves, so they are not duplicated.
+- Findings are ordered most severe first, so a `fix` from an earlier layer never shadows a `blocker` that
+  a later layer found on the same line.
 - When several layers run, findings are concatenated with layer-prefixed ids (`L1.A1`, `L2.A1`). The
   summary comes from the deepest layer that ran.
 

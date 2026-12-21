@@ -105,11 +105,27 @@ def fence_rule(nonce: str) -> str:
     )
 
 
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2 == 1:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def _mask_card(match: re.Match[str]) -> str:
+    # Only real card numbers pass the Luhn checksum; timestamps and numeric ids are left alone.
+    digits = re.sub(r"\D", "", match.group(0))
+    return "[card omitted]" if 13 <= len(digits) <= 19 and _luhn_ok(digits) else match.group(0)
+
+
 def mask_pii(text: str) -> str:
     """Mask emails, phone numbers, card numbers, and formatted tax IDs in prose."""
     out = text or ""
     for label, pattern in _PII_PATTERNS:
-        out = pattern.sub(label, out)
+        out = pattern.sub(_mask_card if label == "[card omitted]" else label, out)
     return out
 
 
@@ -162,6 +178,8 @@ def gate_tool(
             return False, "web egress locked after reading production data"
         if tool_class == EXFILTRATION:
             return False, "exfiltration-class tool locked after reading production data"
+        if tool_class == MESSAGE:
+            return False, "outbound messaging locked after reading production data"
 
     return True, ""
 

@@ -49,6 +49,29 @@ class ToolRegistry:
         is_background_turn: bool = False,
         **kwargs: Any,
     ) -> Any:
+        spec = self.authorize(
+            name,
+            allowed_tools=allowed_tools,
+            policy=policy,
+            tainted_external=tainted_external,
+            read_production=read_production,
+            is_public_caller=is_public_caller,
+            is_background_turn=is_background_turn,
+        )
+        return spec.fn(**kwargs)
+
+    def authorize(
+        self,
+        name: str,
+        *,
+        allowed_tools: frozenset[str],
+        policy: shield.ShieldPolicy,
+        tainted_external: bool,
+        read_production: bool,
+        is_public_caller: bool = False,
+        is_background_turn: bool = False,
+    ) -> ToolSpec:
+        """Run the allowlist and Shield checks without executing; returns the spec or raises PermissionError."""
         if name not in allowed_tools:
             raise PermissionError(f"Tool {name!r} is not in this agent's explicit allowlist")
         spec = self.get(name)
@@ -63,7 +86,7 @@ class ToolRegistry:
         )
         if not ok:
             raise PermissionError(f"Shield blocked {name!r}: {reason}")
-        return spec.fn(**kwargs)
+        return spec
 
 
 REGISTRY = ToolRegistry()

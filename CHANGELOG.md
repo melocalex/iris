@@ -1,11 +1,33 @@
 # Changelog
 
 ## Unreleased
+### Security / correctness
+- Stage 0 alerts are now merged into the review findings in code, so the model can no longer turn a deterministic blocker into `clean`.
+- A diff truncated by the prioritizer now forces `coverage: partial` (never `clean`); `analyze_pr` returns `diff_truncated`.
+- Model blockers now need evidence, a touched file path, and a line; otherwise they are downgraded to `fix`.
+- The Action Brake is now wired into `engine.run_turn`: destructive tools become plans `L<n>`, writes after untrusted input become drafts `C<n>`, other writes are capped per turn/hour and logged. `approve L<n>` / `confirm C<n>` in chat applies them via `engine.apply_pending`; the chat reply lists each pending item with its exact arguments from the store, and drafts from public/external callers need an operator.
+- MCP `validate_review` accepts `diff`/`body`/`checks` and runs Stage 0 server-side.
+- Stage 0 findings are kept in the review body (analyzer line numbers index the added lines, not the file).
+- `list_prs`, `get_pr_commits`, and `get_checks` now taint the turn and are nonce-fenced; external/public chat callers start the turn tainted.
+- Shield now also locks `message`-class tools after a turn reads production data.
+- MCP `get_my_profile` takes the owner identity from `IRIS_MCP_OWNER_ID` (server launch env) instead of model-supplied arguments, and no longer accepts a `db_path` argument. **Breaking:** set `IRIS_MCP_OWNER_ID` to keep using it.
+- MCP stdio loop answers `ping`, returns JSON-RPC errors for unknown methods and malformed lines instead of hanging or crashing.
+- GitHub webhook: rejects replays of an already-seen signed body (keyed on the body digest, since `X-GitHub-Delivery` is not signed), returns 400 on malformed length/JSON, acknowledges before running the action.
+- `get_pr_files` / `get_pr_commits` now paginate (large PRs were read only in part).
+- Brake plans that fail midway are recorded as `partial` instead of `cancelled`; plan size and destructive-per-hour caps are enforced.
+- Card masking now requires a valid Luhn checksum (timestamps and numeric ids are no longer masked).
+- Brake approvals: `approve` only applies plans `L<n>` and `confirm` only drafts `C<n>` (ids share one sequence); queued tools must still be in the agent's allowlist; each pending notice is sent as its own chat message so a long model reply cannot push it past the transport's length cut.
+- Brake caps count destructive actions actually run (per action, including plans that fail midway) instead of one per plan; an old `brake_plans` table without the `partial` status is migrated in place.
+- Webhook actions run on a bounded worker pool (503 when the backlog is full), and a delivery whose action failed can be redelivered.
+- Model findings that collide on (category, path, line) keep the more severe one.
+- MCP `validate_review`: with `diff`, touched files come only from the diff; Stage 0 also runs server-side when only `body` or `checks` are passed.
+
+### Providers, review layers, multi-database
 - **LLM providers:** registry with built-in `anthropic`, `openai`, `openrouter`, `gemini` (OpenAI-compatible endpoint), `ollama` (local, no key) and `fake`; ordered fallback chain (`llm.providers`) with per-provider on/off, model and base URL, `IRIS_LLM_PROVIDERS` / `IRIS_LLM_DISABLED` / `IRIS_LLM_ENABLED`. Fallback only on credit/availability errors and never switches wire format mid tool loop. Prod refuses `fake` anywhere in the chain.
-- **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; Stage 0 alerts are always findings (a model cannot drop them); path overrides apply only when every touched file matches. `review.engine` still works.
+- **Layered reviews:** Stage 0 always runs; `review.layers` picks `ocr`, `llm` and/or `deep` (Claude Code CLI, then Antigravity, as ordered deep engines) with per-repo/path overrides and risk-gated deep audits. A planned layer that does not run forces partial coverage; the Stage 0 floor comes from `validate_review_dict(stage0_alerts=...)` for every layer; path overrides apply only when every touched file matches. `review.engine` still works.
 - **Multi-database Stage 0:** dialect-aware SQL splitter and rules for PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and Oracle (config > path > syntax > PostgreSQL); Django, Alembic, Rails, Prisma schema and Liquibase migration analyzers.
 - DDL inside `DO $$` blocks, functions and T-SQL transactions is checked; dialect detection ignores file names, comments and strings, and expand-contract blockers apply to every dialect. Gemini API keys are redacted.
-- Review fixes: layer findings are ordered by severity before de-duplication (a `fix` can no longer shadow a `blocker` on the same line); OCR keeps its model key in OCR-only mode; the `fake`-in-chain prod check lives in `shield.prod_boot_check`; Stage 0 findings carry no line; Oracle anonymous blocks and quoted/bracketed table names are checked; Prisma analysis resets per hunk; malformed tool-call JSON becomes a tool error; the Antigravity engine reads `IRIS_GEMINI_API_KEY` (falls back to `GEMINI_API_KEY`) and passes it explicitly.
+- Review fixes: layer findings are ordered by severity before de-duplication (a `fix` can no longer shadow a `blocker` on the same line); OCR keeps its model key in OCR-only mode; the `fake`-in-chain prod check lives in `shield.prod_boot_check`; Oracle anonymous blocks and quoted/bracketed table names are checked; Prisma analysis resets per hunk; malformed tool-call JSON becomes a tool error; the Antigravity engine reads `IRIS_GEMINI_API_KEY` (falls back to `GEMINI_API_KEY`) and passes it explicitly.
 - Eval suite grows to 26 cases (per-dialect hazards plus clean controls). New `antigravity` optional extra.
 
 ## 0.1.0 (2026-12-21)

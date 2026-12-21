@@ -38,6 +38,7 @@ _CRITICAL_PATH_RE = re.compile(
     re.I,
 )
 _NO_VERIFY_RE = re.compile(r"--no-verify\b", re.I)
+TRUNCATION_MARKER = "\n... [diff prioritized and truncated; inspect remaining files individually]"
 
 
 def prioritize_diff(diff: str, limit: int = 12_000) -> str:
@@ -59,9 +60,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
         return 1
 
     ordered = head + "".join(sorted(blocks, key=rank))
-    if len(ordered) <= limit:
-        return ordered
-    return ordered[:limit] + "\n... [diff prioritized and truncated; inspect remaining files individually]"
+    return ordered[:limit] + TRUNCATION_MARKER
 
 
 def _added_lines(diff_block: str) -> str:
@@ -181,10 +180,12 @@ def analyze_pr(
             "message": "Critical path modified without accompanying test changes.",
         })
 
+    prioritized = prioritize_diff(diff or "")
     return {
         "alert_count": len(alerts),
         "has_blockers": any(a.get("severity") == "blocker" for a in alerts),
         "alerts": alerts,
-        "prioritized_diff": prioritize_diff(diff or ""),
+        "prioritized_diff": prioritized,
+        "diff_truncated": prioritized.endswith(TRUNCATION_MARKER),
         "touched_files": touched,
     }

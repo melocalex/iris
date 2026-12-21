@@ -65,22 +65,27 @@ def test_mcp_get_my_profile_enforces_dm_owner_only() -> None:
         onboarding.confirm_profile(conn, person_id="alice", requester_id="alice")
         conn.close()
 
+        alice_env = {"IRIS_MCP_OWNER_ID": "alice", "IRIS_DB_PATH": str(db_file)}
+        bob_env = {"IRIS_MCP_OWNER_ID": "bob", "IRIS_DB_PATH": str(db_file)}
+
+        # No owner configured on the server: disabled
+        none = mcp_server.handle_tool_call("get_my_profile", {"is_dm": True}, environ={"IRIS_DB_PATH": str(db_file)})
+        assert none["found"] is False and none["reason"] == "owner_not_configured"
+
         # Group channel refused
-        ch = mcp_server.handle_tool_call(
-            "get_my_profile", {"person_id": "alice", "requester_id": "alice", "is_dm": False, "db_path": str(db_file)}
-        )
+        ch = mcp_server.handle_tool_call("get_my_profile", {"is_dm": False}, environ=alice_env)
         assert ch["found"] is False
 
-        # Other user refused
-        other = mcp_server.handle_tool_call(
-            "get_my_profile", {"person_id": "alice", "requester_id": "bob", "is_dm": True, "db_path": str(db_file)}
+        # Bob's server cannot read Alice's profile by forging arguments
+        forged = mcp_server.handle_tool_call(
+            "get_my_profile",
+            {"person_id": "alice", "requester_id": "alice", "is_dm": True, "db_path": str(db_file)},
+            environ=bob_env,
         )
-        assert other["found"] is False
+        assert forged["found"] is False
 
         # Owner in DM succeeds
-        ok = mcp_server.handle_tool_call(
-            "get_my_profile", {"person_id": "alice", "requester_id": "alice", "is_dm": True, "db_path": str(db_file)}
-        )
+        ok = mcp_server.handle_tool_call("get_my_profile", {"is_dm": True}, environ=alice_env)
         assert ok["found"] is True and "Private teammate profile (Alice)" in ok["hint"]
 
 

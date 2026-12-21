@@ -24,7 +24,7 @@ _DDL = (
         kind TEXT NOT NULL CHECK (kind IN ('plan', 'draft')),
         actions_json TEXT NOT NULL,
         summary TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('pending', 'applying', 'applied', 'cancelled', 'expired')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'applying', 'applied', 'partial', 'cancelled', 'expired')),
         approver TEXT,
         finished_at TEXT,
         result TEXT
@@ -53,8 +53,29 @@ class BrakeCaps:
 
 
 def ensure_tables(conn: sqlite3.Connection) -> None:
+    _migrate_plan_status_check(conn)
     for ddl in _DDL:
         conn.execute(ddl)
+    conn.commit()
+
+
+def _migrate_plan_status_check(conn: sqlite3.Connection) -> None:
+    """Rebuild a `brake_plans` table created before the 'partial' status existed.
+
+    `CREATE TABLE IF NOT EXISTS` never updates a CHECK constraint, so an old table would reject the first
+    'partial' write with an IntegrityError. SQLite cannot alter a CHECK in place: copy into a new table.
+    """
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'brake_plans'").fetchone()
+    if not row or "'partial'" in (row[0] or ""):
+        return
+    conn.execute("ALTER TABLE brake_plans RENAME TO brake_plans_old")
+    conn.execute(_DDL[0])
+    conn.execute(
+        "INSERT INTO brake_plans (id, created_at, requester, channel, message_ref, kind, actions_json, summary, "
+        "status, approver, finished_at, result) SELECT id, created_at, requester, channel, message_ref, kind, "
+        "actions_json, summary, status, approver, finished_at, result FROM brake_plans_old"
+    )
+    conn.execute("DROP TABLE brake_plans_old")
     conn.commit()
 
 
@@ -108,10 +129,13 @@ def create_pending(
     summary: str,
     approver: str | None = None,
     message_ref: str | None = None,
+    caps: BrakeCaps = BrakeCaps(),
 ) -> tuple[str, int]:
     """Create a pending plan (L<n>) or draft (C<n>). Returns (label, id)."""
     if kind not in ("plan", "draft"):
         raise ValueError(f"Invalid kind: {kind!r}")
+    if not actions or len(actions) > caps.max_plan_items:
+        raise ValueError(f"A {kind} must contain between 1 and {caps.max_plan_items} actions")
     ensure_tables(conn)
     cur = conn.execute(
         "INSERT INTO brake_plans (created_at, requester, channel, message_ref, kind, actions_json, summary, status, approver) "
@@ -141,8 +165,14 @@ def approve_and_apply(
     operators: frozenset[str],
     executor: Callable[[dict, dict], str],
     now: datetime.datetime | None = None,
+    caps: BrakeCaps = BrakeCaps(),
+    expected_kind: str | None = None,
 ) -> tuple[bool, str]:
-    """Atomically claim and apply a pending plan/draft only if the actor is authorized and unexpired."""
+    """Atomically claim and apply a pending plan/draft only if the actor is authorized and unexpired.
+
+    Pass `expected_kind` ('plan' or 'draft') from the approval command: plans and drafts share one id
+    sequence, so `confirm C1` must never apply a destructive plan L1.
+    """
     ensure_tables(conn)
     now = now or _utc_now()
     row = conn.execute(
@@ -154,6 +184,8 @@ def approve_and_apply(
     pid, created_at, requester, kind, actions_json, status, approver = row
     label = f"{'L' if kind == 'plan' else 'C'}{pid}"
 
+    if expected_kind is not None and kind != expected_kind:
+        return False, f"#{pid} is {label}, not a {expected_kind}; nothing applied."
     if status != "pending":
         return False, f"{label} is already {status}."
     if now > _expires_at(created_at):
@@ -170,6 +202,11 @@ def approve_and_apply(
         if actor not in allowed and actor not in operators:
             return False, f"Only the requester or an operator can confirm {label}."
 
+    planned = json.loads(actions_json)
+    if kind == "plan" and recent_count(conn, destructive_only=True) + len(planned) > caps.destructive_per_hour:
+        # Counted per destructive action (not per plan), including actions run by plans that later failed.
+        return False, f"Destructive rate cap ({caps.destructive_per_hour} actions/h) would be exceeded; {label} stays pending."
+
     # Conditional state transition prevents double-application races
     claimed = conn.execute(
         "UPDATE brake_plans SET status = 'applying' WHERE id = ? AND status = 'pending'",
@@ -179,31 +216,29 @@ def approve_and_apply(
     if claimed != 1:
         return False, f"{label} was already claimed by another request."
 
-    actions = json.loads(actions_json)
     results: list[str] = []
     ok = True
-    try:
-        for act in actions:
+    for act in planned:
+        tool = str(act.get("tool") or act.get("op") or "action") if isinstance(act, dict) else "action"
+        try:
             results.append(executor(act, {"id": pid, "requester": requester, "actor": actor, "kind": kind}))
-    except Exception as exc:
-        ok = False
-        results.append(f"error: {exc}")
+        except Exception as exc:
+            ok = False
+            results.append(f"error: {exc}")
+            log_action(conn, actor=actor, action=f"{kind}:{tool}", target=label, plan_id=pid,
+                       destructive=(kind == "plan"), ok=False, detail=str(exc))
+            break
+        # One log row per action that actually ran, so hourly caps count real side effects.
+        log_action(conn, actor=actor, action=f"{kind}:{tool}", target=label, plan_id=pid,
+                   destructive=(kind == "plan"), ok=True)
 
-    final_status = "applied" if ok else "cancelled"
+    # Some actions may already have run before the failure: record that honestly instead of "cancelled".
+    applied_count = len(results) - (0 if ok else 1)
+    final_status = "applied" if ok else ("partial" if applied_count > 0 else "cancelled")
     summary = "\n".join(results)
     conn.execute(
         "UPDATE brake_plans SET status = ?, finished_at = ?, result = ? WHERE id = ?",
         (final_status, _utc_now().isoformat(), summary[:2000], pid),
     )
     conn.commit()
-    log_action(
-        conn,
-        actor=actor,
-        action=f"apply_{kind}",
-        target=label,
-        plan_id=pid,
-        destructive=(kind == "plan"),
-        ok=ok,
-        detail=summary,
-    )
     return ok, summary

@@ -12,7 +12,7 @@ import pytest
 from agents.iris.agent import IRIS
 from agents.iris.review_engines import ReviewContext, build_engines
 from agents.iris.watcher import execute_pr_review
-from agents.iris.watcher.layers import LayerPlan, plan_layers, run_layers, stage0_findings
+from agents.iris.watcher.layers import LayerPlan, plan_layers, run_layers
 from core import config, db, engine, llm_adapters, llm_http, review, shield
 from core.memory import Memory
 from core.review_config import LayerOverride, ReviewLayersConfig
@@ -298,27 +298,25 @@ BLOCKER_ALERT = {"severity": "blocker", "category": "integrity", "path": "m.sql"
 
 
 def test_stage0_only_never_clean_but_keeps_blockers() -> None:
-    empty = review.validate_review_dict(run_layers(LayerPlan(()), {}, _ctx([])))
+    empty = review.validate_review_dict(run_layers(LayerPlan(()), {}, _ctx([])), stage0_alerts=[])
     assert empty.verdict == "inconclusive" and empty.coverage == "partial"
-    blocked = review.validate_review_dict(run_layers(LayerPlan(()), {}, _ctx([BLOCKER_ALERT])), touched_files={"m.sql"})
+    blocked = review.validate_review_dict(
+        run_layers(LayerPlan(()), {}, _ctx([BLOCKER_ALERT])), touched_files={"m.sql"}, stage0_alerts=[BLOCKER_ALERT]
+    )
     assert blocked.verdict == "blocker"
 
 
-def test_stage0_alerts_on_same_file_are_grouped_at_highest_severity() -> None:
+def test_stage0_floor_comes_from_the_validator_once_for_every_layer() -> None:
     fix = {"severity": "fix", "category": "integrity", "path": "m.sql", "message": "CREATE INDEX lock"}
-    findings = stage0_findings([fix, BLOCKER_ALERT])
-    assert len(findings) == 1 and findings[0]["severity"] == "blocker"
-    assert "CREATE INDEX" in findings[0]["claim"] and "NOT NULL" in findings[0]["claim"]
-
-
-def test_stage0_floor_survives_every_layer() -> None:
-    ocr = _Engine("ocr", {"coverage": "complete", "findings": []})
-    out = run_layers(LayerPlan(("ocr",)), {"ocr": ocr}, _ctx([BLOCKER_ALERT]))
-    assert out["findings"][0]["id"] == "S1" and out["layers_run"] == ["ocr:ocr"]
-    # A model layer that "forgets" or downgrades the Stage 0 blocker cannot remove it.
-    llm = _Engine("llm", {"coverage": "complete", "findings": [], "summary": "looks fine"})
-    out = run_layers(LayerPlan(("llm",)), {"llm": llm}, _ctx([BLOCKER_ALERT]))
-    assert review.validate_review_dict(out, touched_files={"m.sql"}).verdict == "blocker"
+    alerts = [fix, BLOCKER_ALERT]
+    for layer in ("ocr", "llm"):
+        # A layer that "forgets" the Stage 0 blocker cannot remove it.
+        eng = _Engine(layer, {"coverage": "complete", "findings": [], "summary": "looks fine"})
+        out = run_layers(LayerPlan((layer,)), {layer: eng}, _ctx(alerts))
+        assert out["findings"] == []  # layers never inject Stage 0 findings themselves (no duplicates)
+        validated = review.validate_review_dict(out, touched_files={"m.sql"}, stage0_alerts=alerts)
+        assert validated.verdict == "blocker"
+        assert sum(1 for f in validated.findings if f.id.startswith("S")) == 2
 
 
 def test_failed_or_missing_layer_forces_partial_coverage() -> None:
@@ -388,11 +386,6 @@ def test_a2_ocr_gets_key_when_llm_layer_is_switched_off() -> None:
     assert cfg.llm.active_providers == () and cfg.llm.providers[0].name == "anthropic"
     ocr = build_engines(cfg, environ={"IRIS_ANTHROPIC_API_KEY": "sk-ant-ocr-only-123456789"})["ocr"]
     assert ocr.provider_key_name == "ANTHROPIC_API_KEY" and ocr.provider_key_value == "sk-ant-ocr-only-123456789"
-
-
-def test_a4_stage0_findings_never_carry_added_line_numbers() -> None:
-    alerts = [dict(BLOCKER_ALERT, line=3), {"severity": "fix", "category": "integrity", "path": "m.sql", "message": "x", "line": 9}]
-    assert [f["line"] for f in stage0_findings(alerts)] == [None]
 
 
 def test_a8_malformed_tool_arguments_become_a_tool_error(monkeypatch) -> None:
