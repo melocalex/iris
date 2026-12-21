@@ -6,7 +6,8 @@ import json
 import sys
 from pathlib import Path
 
-from core import db, engine, onboarding, scheduler
+from core import db, engine, onboarding
+from .runtime import configure_tasks, validate_runtime
 from core.agent import use
 from core.config import AgentConfig
 from core.daemon import Supervisor
@@ -59,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Refusing prod boot:\n- " + "\n- ".join(errors), file=sys.stderr)
             return 1
 
+    validate_runtime(cfg)
     if args.check:
         chain = ",".join(p.name for p in cfg.llm.active_providers) or "off"
         layers = ",".join(("stage0", *cfg.review_layers.layers))
@@ -87,22 +89,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.run:
         db_path = cfg.db_path or str(agent.db_path)
-        if cfg.llm.active_providers:
-            _ = engine.build_adapter(cfg)  # Fail fast on missing API key before spawning loops
+        adapter = engine.build_adapter(cfg) if cfg.llm.active_providers else None
         sup = Supervisor(
             health_enabled=cfg.health.enabled,
             health_host=cfg.health.host,
             health_port=cfg.health.port,
         )
 
-        def _tick_scheduler() -> None:
-            conn = db.connect(db_path)
-            try:
-                scheduler.dispatch_due(conn, lambda item: None)
-            finally:
-                conn.close()
-
-        sup.add_periodic("scheduler", 60.0, _tick_scheduler)
+        configure_tasks(sup, cfg, db_path, adapter, args.config.with_name("preflight.yml"))
         print(f"Iris daemon running (health={cfg.health.host}:{cfg.health.port}, env={cfg.env})")
         sup.run_forever()
         return 0

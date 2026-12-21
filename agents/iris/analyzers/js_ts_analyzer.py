@@ -9,10 +9,25 @@ _PII_LOG_RE = re.compile(
     re.I | re.S,
 )
 _STATUS_PROP_RE = re.compile(r"\b(?:status|state)\s*:", re.I)
+_ZERO_DEFAULT = r"\s*(?:\?\?|\|\|)\s*0(?:\.0+)?(?![\w.])"
 _MONEY_FALLBACK_RE = re.compile(
-    r"\b(?:amount|price|fee|tax|total|balance|netAmount|grossAmount)\b[^\n;]{0,40}(?:\?\?|\|\|)\s*0(?:\.0+)?\b",
-    re.I,
+    r"\b(?:amount|price|fee|tax|balance|netAmount|grossAmount|totalAmount|"
+    r"(?:order|invoice|checkout|cart|payment|charge)\??\.total)\b" + _ZERO_DEFAULT, re.I,
 )
+_TOTAL_DEFAULT = re.compile(r"\btotal\b" + _ZERO_DEFAULT, re.I)
+
+
+def _ambiguous_total(cleaned: str) -> bool:
+    for line in cleaned.splitlines():
+        if not _TOTAL_DEFAULT.search(line):
+            continue
+        if re.search(r"\bpages\[\d+\]\??\.total\b", line):
+            continue
+        obj = re.search(r"\b(\w+\.data)\??\.total\b", line)
+        if obj and re.search(r"\b" + re.escape(obj[1]) + r"\??\.items\b", cleaned):
+            continue
+        return True
+    return False
 
 
 def strip_js_comments(source: str) -> str:
@@ -118,6 +133,13 @@ def analyze_js_ts_source(path: str, source: str) -> list[dict[str, object]]:
             "category": "integrity",
             "path": path,
             "message": "Silent `?? 0` / `|| 0` fallback on a monetary field can alter charged/settled amounts.",
+        })
+    elif _ambiguous_total(cleaned):
+        findings.append({
+            "severity": "fix",
+            "category": "integrity",
+            "path": path,
+            "message": "Check whether a missing total can safely default to zero.",
         })
 
     if re.search(r"<svg\b[^>]*\bonKeyDown\b", cleaned, re.I):

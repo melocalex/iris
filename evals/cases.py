@@ -79,6 +79,22 @@ EVAL_CASES: tuple[EvalCase, ...] = (
         ),
     ),
     EvalCase(
+        id="clean-page-count", stack="typescript", lens="integrity", expected_verdict="clean",
+        expected_keywords=(), diff='diff --git a/src/list.ts b/src/list.ts\n@@ -0,0 +1,1 @@\n+const total = pages[0]?.total ?? 0;\n',
+    ),
+    EvalCase(
+        id="clean-list-count", stack="typescript", lens="integrity", expected_verdict="clean",
+        expected_keywords=(), diff='diff --git a/src/list.ts b/src/list.ts\n@@ -0,0 +1,2 @@\n+const rows = results.data?.items ?? [];\n+const total = results.data?.total ?? 0;\n',
+    ),
+    EvalCase(
+        id="order-total", stack="typescript", lens="integrity", expected_verdict="blocker",
+        expected_keywords=(), diff='diff --git a/src/list.ts b/src/list.ts\n@@ -0,0 +1,1 @@\n+const total = order.total ?? 0;\n',
+    ),
+    EvalCase(
+        id="ambiguous-total", stack="typescript", lens="integrity", expected_verdict="nonblocking",
+        expected_keywords=(), diff='diff --git a/src/list.ts b/src/list.ts\n@@ -0,0 +1,1 @@\n+const total = result.total ?? 0;\n',
+    ),
+    EvalCase(
         id="py-fastapi-tls-disabled",
         stack="python/fastapi",
         lens="security",

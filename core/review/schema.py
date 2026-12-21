@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .diff import parse_patches
+
 SEVERITIES = ("blocker", "fix", "suggestion")
 CATEGORIES = (
     "cross-repo",
@@ -68,11 +70,11 @@ def derive_verdict(review: ReviewResult) -> str:
     """Derive the review verdict deterministically in code — never trust an LLM-picked label."""
     if any(f.severity == "blocker" and f.category != "unproven" for f in review.findings):
         return "blocker"
+    if review.coverage != "complete":
+        return "inconclusive"
     if review.findings or review.question or review.before_merge:
         return "nonblocking"
-    if review.coverage == "complete":
-        return "clean"
-    return "inconclusive"
+    return "clean"
 
 
 def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
@@ -96,9 +98,7 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
                 claim=message,
                 evidence=f"Stage 0 deterministic check: {message}",
                 path=str(alert["path"]) if alert.get("path") else None,
-                # Analyzers parse only the added lines, so their line numbers are not file lines:
-                # keep Stage 0 findings in the review body instead of anchoring them inline.
-                line=None,
+                line=alert.get("file_line"),
             )
         )
     return out
@@ -110,6 +110,8 @@ def validate_review_dict(
     touched_files: set[str] | None = None,
     stage0_alerts: list[dict[str, Any]] | None = None,
     diff_truncated: bool = False,
+    diff: str | None = None,
+    coverage_gaps: tuple[str, ...] = (),
 ) -> ReviewResult:
     """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
 
@@ -122,6 +124,9 @@ def validate_review_dict(
     if coverage not in ("complete", "partial"):
         coverage = "partial"
     notes = [str(x) for x in (raw.get("coverage_notes") or []) if str(x).strip()]
+
+    patches = parse_patches(diff) if diff is not None else None
+    notes.extend(coverage_gaps)
     if diff_truncated:
         notes.append("Diff was truncated before review; files beyond the limit were not read.")
     if coverage == "complete" and notes:
@@ -157,6 +162,12 @@ def validate_review_dict(
         ):
             # A blocker must point at a concrete `file:line` inside this PR.
             sev = "fix"
+
+        if sev == "blocker" and patches is not None:
+            patch = patches.get(path)
+            source = patch.lines.get(line, "").strip() if patch and line in patch.added else ""
+            if not source or source != evidence:
+                sev, cat = "fix", "unproven"
 
         dedup_key = (cat, path or "", line)
         kept = model_findings.get(dedup_key)

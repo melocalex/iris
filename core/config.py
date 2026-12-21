@@ -206,6 +206,9 @@ class AgentConfig:
     mention_scope: str = "operator"  # operator | team | all
     operator_ids: tuple[str, ...] = ()
     release_logins: tuple[str, ...] = ()
+    diff_limit: int = 12_000
+    watch_enabled: bool = False
+    scheduler_transport: str = "off"
     post_reviews: bool = False
     post_status: bool = False
     review_drafts: bool = False
@@ -291,6 +294,9 @@ class AgentConfig:
             mention_scope=str(g("MENTION_SCOPE", data.get("mention_scope"), "operator")).lower(),
             operator_ids=parse_list(g("OPERATOR_IDS", data.get("operator_ids"), ())),
             release_logins=parse_list(g("RELEASE_LOGINS", data.get("release_logins"), ())),
+            diff_limit=int(g("DIFF_LIMIT", rev_y.get("diff_limit"), 12_000)),
+            watch_enabled=parse_bool(g("WATCH_ENABLED", rev_y.get("watch_enabled"), False), key="WATCH_ENABLED"),
+            scheduler_transport=str(g("SCHEDULER_TRANSPORT", data.get("scheduler_transport"), "off")).lower(),
             post_reviews=parse_bool(g("POST_REVIEWS", rev_y.get("post_reviews"), False), key="POST_REVIEWS"),
             post_status=parse_bool(g("POST_STATUS", rev_y.get("post_status"), False), key="POST_STATUS"),
             review_drafts=parse_bool(g("REVIEW_DRAFTS", rev_y.get("review_drafts"), False), key="REVIEW_DRAFTS"),

@@ -35,6 +35,9 @@ def execute_pr_review(
     layers_config: ReviewLayersConfig | None = None,
     engines: dict[str, ReviewEngine] | None = None,
     clone: Path | None = None,
+    retry_attempt: int = 0,
+    diff_limit: int = 12_000,
+    load_source: Callable[[str, str, str], str] | None = None,
 ) -> dict[str, Any]:
     """Run one complete deterministic PR review pipeline with its own SQLite connection."""
     pr_num = int(pr["number"])
@@ -43,7 +46,10 @@ def execute_pr_review(
     body = str(pr.get("body") or "")
 
     # Stage 0: structural preflight (SQL statement parser, Python AST, JS/TS scanner)
-    stage0 = preflight.analyze_pr(diff, body=body, checks=checks, custom_rules_path=custom_rules_path)
+    stage0 = preflight.analyze_pr(
+        diff, body=body, checks=checks, diff_limit=diff_limit, custom_rules_path=custom_rules_path,
+        load_source=(lambda path: load_source(repo, head_sha, path)) if load_source else None,
+    )
     touched = set(stage0["touched_files"])
     diff_lines = sum(
         1 for ln in (diff or "").splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
@@ -64,11 +70,15 @@ def execute_pr_review(
     fenced_diff = shield.fence(
         stage0["prioritized_diff"], nonce, provenance=shield.Provenance("github:diff", True, ref=f"{repo}#{pr_num}")
     )
+    fenced_alerts = shield.fence(
+        json.dumps(stage0["alerts"], ensure_ascii=False), nonce, provenance=shield.Provenance("github:alerts", True)
+    )
     prompt = (
         f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
-        f"Stage 0 structural alerts: {json.dumps(stage0['alerts'], ensure_ascii=False)}\n"
+        f"Stage 0 structural alerts: {fenced_alerts}\n"
         + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
         + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n\n"
+        "For each blocker, set path and RIGHT-side line and copy the exact added source line into evidence (without +). "
         "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
         "question, before_merge, good, capabilities, unmapped."
     )
@@ -111,6 +121,8 @@ def execute_pr_review(
         raw_result,
         touched_files=touched or None,
         stage0_alerts=stage0["alerts"],
+        diff=diff,
+        coverage_gaps=tuple(stage0["coverage_gaps"]),
         diff_truncated=bool(stage0.get("diff_truncated")),
     )
     commentable = review.parse_commentable_lines(diff)
@@ -122,6 +134,14 @@ def execute_pr_review(
         gh_event = "COMMENT"
     else:
         gh_event = "REQUEST_CHANGES" if validated.verdict == "blocker" else "COMMENT"
+
+    # Transient engine errors should not permanently consume this head or duplicate public reviews.
+    if (layers_config is not None and raw_result.get("layer_failed")
+            and validated.verdict == "inconclusive" and retry_attempt in (1, 2)):
+        mem.event("review_retry", {"repo": repo, "pr_number": pr_num, "head_sha": head_sha},
+                  dedup_key=f"retry:{repo}#{pr_num}:{head_sha}:{retry_attempt}")
+        return {"repo": repo, "pr_number": pr_num, "head_sha": head_sha,
+                "verdict": "retry", "stage0_alerts": len(stage0["alerts"])}
 
     if post_reviews and post_review_fn is not None:
         post_review_fn(repo, pr_num, head_sha, gh_event, markdown, inline_comments)

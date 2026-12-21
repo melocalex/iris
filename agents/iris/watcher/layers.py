@@ -94,6 +94,7 @@ def run_layers(plan: LayerPlan, engines: dict[str, ReviewEngine], ctx: ReviewCon
     if gaps:
         merged["coverage"] = "partial"
         merged["coverage_notes"] = [*merged["coverage_notes"], *gaps]
+    merged["layer_failed"] = bool(plan.layers and gaps)
     merged["layers_run"] = [f"{layer}:{engine.name}" for layer, engine, _ in outputs]
     merged["layer_notes"] = engine_notes
     return merged

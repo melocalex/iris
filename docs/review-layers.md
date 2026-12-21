@@ -88,9 +88,7 @@ Without it, those layers report a coverage gap instead of failing the review.
 `execute_pr_review(review_fn=...)` and `execute_pr_review(adapter=...)` without `layers_config` keep
 the previous single-engine behaviour.
 
-> The daemon (`python -m agents.iris --run`) does not start the PR watcher yet, so these settings
-> apply when you drive `run_watch_sweep` / `execute_pr_review` yourself. Wiring the watcher into the
-> daemon is a planned follow-up.
+Enable `review.watch_enabled` to run these layers in the daemon. See the [operating guide](production.md) for GitHub App permissions, clone layout and advisory mode.
 
 ## Adding an engine
 

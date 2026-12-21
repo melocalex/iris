@@ -12,8 +12,8 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/core%20deps-0%20mandatory-2ea44f.svg" alt="Zero mandatory core deps" />
-  <img src="https://img.shields.io/badge/tests-131%20passed%20(offline)-2ea44f.svg" alt="131 offline tests passed" />
-  <img src="https://img.shields.io/badge/evals-27%2F27%20synthetic-2ea44f.svg" alt="27/27 synthetic evals passing" />
+  <img src="https://img.shields.io/badge/tests-151%20passed%20(offline)-2ea44f.svg" alt="151 offline tests passed" />
+  <img src="https://img.shields.io/badge/evals-31%2F31%20synthetic-2ea44f.svg" alt="31/31 synthetic evals passing" />
   <img src="https://img.shields.io/badge/MCP-5%20tools-6f42c1.svg" alt="MCP ready" />
   <img src="https://img.shields.io/badge/PRs-welcome%20(she%20reviews)-f85149.svg" alt="PRs welcome" />
 </p>
@@ -32,6 +32,21 @@ Separates **the brain** (a swappable LLM) from **the law** (deterministic prefli
 </div>
 
 ---
+
+## Production experience behind Iris
+
+Iris is the open-source sibling of a private production reviewer. The following figures come from that deployment between September 23 and December 21, 2026. Iris has its own [offline evaluation](#synthetic-eval-matrix) and [deployment guide](docs/production.md).
+
+| Production activity | Observed results |
+| --- | --- |
+| Pull requests | 832 observed across 36 repositories. Findings tracked on 507 PRs across 31 repositories and 950 distinct PR/head pairs. |
+| Review activity | 1,438 GitHub reviews posted, 628 deep audits and 155 OCR runs. |
+| Findings | 4,486 total, 2,666 resolved (59.4%) and 290 withdrawn (6.5%). The index stores 290 false-positive examples. |
+| Blockers | 572 total, 447 resolved (78.1%), 48 open, 39 maintained and 38 withdrawn (6.6%). |
+| Evidence | 612 findings classified as unproven. |
+| Hybrid retrieval | 121 MB, 27,939 chunks including 4,227 review precedents, plus 22,221 code graph edges. |
+
+The historical audit compared Opus and Sonnet on 14 PRs, twice each per model. Both detected the primary defect in 9 of 12 blocker runs and flagged zero of six clean runs as blockers. The overall blocker verdict was correct in 9/12 runs for Opus and 8/12 for Sonnet. Both missed the keyboard listener scoped to an `<svg>`. Median cost and duration were $1.00 and 162.5 seconds for Opus, $0.38 and 78 seconds for Sonnet. The small sample and repeated runs limit generalization. Withdrawal rates measure recorded feedback, not precision.
 
 ## Why Iris exists
 
@@ -81,7 +96,7 @@ External PR titles, descriptions, diffs, comments, logs, web pages, and submitte
 | Never executes PR code or edits repo files | Reviews run against diffs or read-only ephemeral snapshots. |
 | Never self-approves or dismisses `REQUEST_CHANGES` | The model-facing `comment_on_pr` tool can only post `COMMENT` or `REQUEST_CHANGES`; an `APPROVE` needs explicit operator confirmation pinned to the exact head SHA. |
 | The model cannot override Stage 0 | Every Stage 0 alert is merged into the findings in code (`validate_review_dict(stage0_alerts=...)`), so a deterministic blocker always yields `blocker`, whatever the model returns. |
-| A blocker needs `file:line` evidence | A model finding stays a blocker only with evidence, a path among the PR's touched files, and a line; otherwise it is downgraded to `fix`. |
+| A blocker needs `file:line` evidence | The watcher and MCP require an exact source quote on an added line for a model blocker. A failed match reduces severity to `fix`. |
 | No author self-release on blocked PRs | `@iris release <sha>: <reason>` rejects PR authors (including human authors behind app PRs) and third-party edits. |
 | No secret leakage into isolated subprocesses | `IRIS_ANTHROPIC_API_KEY` stays stripped from sandboxed CLIs; logs redact tokens and PII via `core/shield.py`. |
 | Partial read cannot return `clean` | A diff truncated by the prioritizer forces `coverage: partial`, and verdict derivation in `core/review/` turns incomplete scans into `inconclusive`. |
@@ -91,13 +106,17 @@ External PR titles, descriptions, diffs, comments, logs, web pages, and submitte
 
 ## Synthetic eval matrix
 
-The repository ships a 27-case offline evaluation suite in [`evals/cases.py`](evals/cases.py): real-world defect classes across five SQL dialects and five migration tools, plus 9 clean controls. Each dialect has a control, so a rule written for one database cannot leak into another as a false blocker. These are **synthetic fixtures**, not live production benchmarks.
+The repository ships a 31-case offline evaluation suite in [`evals/cases.py`](evals/cases.py): real-world defect classes across five SQL dialects and five migration tools, plus 11 clean controls. Each dialect has a control, so a rule written for one database cannot leak into another as a false blocker. These are **synthetic fixtures**, not live production benchmarks.
 
 | Case ID | Stack | Lens | Expected Verdict | Caught By |
 | --- | --- | --- | --- | --- |
 | `pg-multiline-not-null` | Postgres / Prisma | rolling-migration | `blocker` | `NOT NULL` without `DEFAULT` |
 | `pg-index-lock` | Postgres / SQLAlchemy | rolling-migration | `nonblocking` | Missing `CONCURRENTLY` |
 | `ts-prisma-status-toctou` | TypeScript / Prisma | concurrency | `blocker` | Unchecked status update in `where` |
+| `clean-page-count` | TypeScript | control | `clean` | Page count |
+| `clean-list-count` | TypeScript | control | `clean` | List count |
+| `order-total` | TypeScript | integrity | `blocker` | Order total defaults to zero |
+| `ambiguous-total` | TypeScript | integrity | `nonblocking` | Unqualified total needs context |
 | `ts-silent-money-fallback` | TypeScript / Express | integrity | `blocker` | Silent monetary `?? 0` fallback |
 | `py-fastapi-tls-disabled` | Python / FastAPI | security | `blocker` | `verify=False` TLS bypass |
 | `py-unbounded-retry-loop` | Python / worker | scale | `blocker` | Unbounded `while True` loop |
@@ -126,8 +145,8 @@ The repository ships a 27-case offline evaluation suite in [`evals/cases.py`](ev
 Run it yourself with no API keys and no network:
 
 ```bash
-pytest                   # 131 offline unit & hygiene tests
-python -m evals.runner   # 27/27 synthetic multi-stack eval cases
+pytest                   # 151 offline unit & hygiene tests
+python -m evals.runner   # 31/31 synthetic multi-stack eval cases
 ```
 
 ---
@@ -140,14 +159,14 @@ Requires **Python 3.11+**. Core runtime has zero mandatory third-party dependenc
 git clone https://github.com/melocalex/iris.git
 cd iris
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[yaml]"
+pip install -e ".[yaml]" pytest
 
 python -m agents.iris --init --defaults            # Generate config/iris.yml via wizard
 python -m agents.iris --check                        # Validate config & prod boot rules
-pytest                                               # Run 131 offline tests
-python -m evals.runner                               # Run 27-case eval suite
+pytest                                               # Run 151 offline tests
+python -m evals.runner                               # Run 31-case eval suite
 python -m agents.iris --preflight path/to/pr.diff    # Stage 0 checks on any unified diff
-python -m agents.iris --run                          # Start daemon (/healthz, /readyz, /metrics)
+python -m agents.iris --run                          # Start daemon (watcher opt-in, see docs/production.md)
 ```
 
 ### Use with OpenBot or Google Antigravity (MCP)
