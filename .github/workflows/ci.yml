@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install editable package with test runner
+        run: pip install -e ".[yaml]" pytest
+      - name: Validate config and boot rules
+        run: python -m agents.iris --check
+      - name: Run offline test suite & hygiene guards
+        run: pytest -v
