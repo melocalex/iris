@@ -10,7 +10,17 @@ from typing import Any
 
 from core.config import load_yaml_file
 
-from .analyzers import analyze_js_ts_source, analyze_python_source, analyze_sql_migration
+from .analyzers import (
+    analyze_js_ts_source,
+    analyze_liquibase_changelog,
+    analyze_prisma_schema,
+    analyze_python_migration,
+    analyze_python_source,
+    analyze_rails_migration,
+    analyze_sql_migration,
+    migration_kind,
+    normalize_dialect,
+)
 from .analyzers.treesitter_analyzer import analyze_with_treesitter
 
 _GENERATED_RE = re.compile(
@@ -62,6 +72,27 @@ def _added_lines(diff_block: str) -> str:
     )
 
 
+def resolve_sql_dialect(path: str, sql_cfg: dict[str, Any], default: str | None = None) -> str | None:
+    """Configured dialect for `path`: first matching `sql.dialect_paths` entry, then `sql.dialect`, then `default`.
+
+    None means "auto-detect from path and syntax" (falling back to PostgreSQL).
+    """
+    for entry in sql_cfg.get("dialect_paths") or []:
+        if entry.get("path_regex") and re.search(str(entry["path_regex"]), path):
+            return normalize_dialect(str(entry.get("dialect") or ""))
+    return normalize_dialect(str(sql_cfg.get("dialect") or "")) or normalize_dialect(default)
+
+
+def _migration_alerts(path: str, kind: str, added: str, dialect: str | None) -> list[dict[str, Any]]:
+    if kind == "python":
+        return analyze_python_migration(path, added, dialect)
+    if kind == "rails":
+        return analyze_rails_migration(path, added, dialect)
+    if kind == "prisma":
+        return analyze_prisma_schema(path, added)
+    return analyze_liquibase_changelog(path, added, dialect)
+
+
 def analyze_pr(
     diff: str,
     *,
@@ -69,8 +100,9 @@ def analyze_pr(
     body: str = "",
     checks: list[dict[str, Any]] | None = None,
     custom_rules_path: Path | None = None,
+    sql_dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Run Stage 0 structural checks across SQL migrations, Python AST, JS/TS, CI checks, and custom rules."""
+    """Run Stage 0 structural checks across SQL/ORM migrations, Python AST, JS/TS, CI checks, and custom rules."""
     alerts: list[dict[str, Any]] = []
     touched = list(files or [])
 
@@ -91,7 +123,9 @@ def analyze_pr(
                 "message": f"Failing CI check: `{chk.get('name')}` ({chk.get('conclusion')}).",
             })
 
-    custom_rules = (load_yaml_file(custom_rules_path).get("rules") or []) if custom_rules_path else []
+    rules_cfg = load_yaml_file(custom_rules_path) if custom_rules_path else {}
+    custom_rules = rules_cfg.get("rules") or []
+    sql_cfg = rules_cfg.get("sql") or {}
 
     for block in re.split(r"(?m)^(?=diff --git )", diff or ""):
         m = re.match(r"diff --git a/\S+ b/(\S+)", block)
@@ -104,8 +138,12 @@ def analyze_pr(
         if not added.strip():
             continue
 
+        kind = migration_kind(path)
+        if kind is not None and not _TEST_RE.search(path):
+            alerts.extend(_migration_alerts(path, kind, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
+
         if path.lower().endswith(".sql"):
-            alerts.extend(analyze_sql_migration(path, added))
+            alerts.extend(analyze_sql_migration(path, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
         elif path.lower().endswith(".py") and not _TEST_RE.search(path):
             alerts.extend(analyze_python_source(path, added))
         elif path.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")) and not _TEST_RE.search(path):
@@ -126,7 +164,10 @@ def analyze_pr(
                 })
 
     has_critical_code = any(
-        _CRITICAL_PATH_RE.search(p) and not _TEST_RE.search(p) and not p.lower().endswith(".sql")
+        _CRITICAL_PATH_RE.search(p)
+        and not _TEST_RE.search(p)
+        and not p.lower().endswith(".sql")
+        and migration_kind(p) is None  # migrations are checked structurally above
         for p in touched
     )
     has_tests = any(_TEST_RE.search(p) for p in touched)

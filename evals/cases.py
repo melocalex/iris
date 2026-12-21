@@ -1,7 +1,9 @@
-"""12 curated multi-stack PR eval cases (9 real-world defect classes + 3 clean controls).
+"""Curated multi-stack PR eval cases: real-world defect classes plus clean controls (zero false blockers).
 
-Modeled after common production bugs across PostgreSQL, Python/FastAPI, TypeScript/Prisma,
-Go HTTP services, React UIs, and GitHub Actions — 100% synthetic and open-source safe.
+Modeled after common production bugs across PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle,
+Django/Alembic/Rails/Prisma/Liquibase migrations, Python/FastAPI, TypeScript, React UIs, and GitHub
+Actions — 100% synthetic and open-source safe. Every dialect has a clean control so a rule written for
+one database cannot leak into another as a false blocker.
 """
 from __future__ import annotations
 
@@ -181,6 +183,210 @@ EVAL_CASES: tuple[EvalCase, ...] = (
             "@@ -0,0 +1,2 @@\n"
             "+CREATE INDEX CONCURRENTLY idx_events_ts\n"
             "+  ON events (created_at);\n"
+        ),
+    ),
+    # --- Multi-dialect SQL: one hazard + one clean control per dialect (PG-only rules must not leak) ---
+    EvalCase(
+        id="mysql-modify-column-copy",
+        stack="mysql/flyway",
+        lens="rolling-migration",
+        expected_verdict="nonblocking",
+        expected_keywords=("ALGORITHM=INPLACE", "MySQL"),
+        diff=(
+            "diff --git a/db/mysql/V3__widen_total.sql b/db/mysql/V3__widen_total.sql\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+ALTER TABLE `orders`\n"
+            "+  MODIFY COLUMN `total` DECIMAL(14,2) NOT NULL; # widen precision\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-mysql-online-index",
+        stack="mysql",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/db/mysql/V4__orders_user_idx.sql b/db/mysql/V4__orders_user_idx.sql\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+CREATE INDEX idx_orders_user ON `orders` (`user_id`);\n"
+        ),
+    ),
+    EvalCase(
+        id="sqlite-add-unique-column",
+        stack="sqlite",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("UNIQUE", "SQLite"),
+        diff=(
+            "diff --git a/db/sqlite/0004_email.sql b/db/sqlite/0004_email.sql\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+ALTER TABLE users ADD COLUMN email TEXT UNIQUE;\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-sqlite-nullable-column",
+        stack="sqlite",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/db/sqlite/0005_nickname.sql b/db/sqlite/0005_nickname.sql\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+ALTER TABLE users ADD COLUMN nickname TEXT;\n"
+            "+CREATE INDEX idx_users_nickname ON users (nickname);\n"
+        ),
+    ),
+    EvalCase(
+        id="sqlserver-not-null-go-batches",
+        stack="sqlserver",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("NOT NULL", "SQL Server"),
+        diff=(
+            "diff --git a/db/mssql/0012_region.sql b/db/mssql/0012_region.sql\n"
+            "@@ -0,0 +1,4 @@\n"
+            "+ALTER TABLE [dbo].[Orders]\n"
+            "+  ADD [Region] NVARCHAR(10) NOT NULL\n"
+            "+GO\n"
+            "+SELECT 1\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-sqlserver-online-index",
+        stack="sqlserver",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/db/mssql/0013_ix.sql b/db/mssql/0013_ix.sql\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+CREATE NONCLUSTERED INDEX IX_Orders_UserId ON [dbo].[Orders] ([UserId])\n"
+            "+  WITH (ONLINE = ON);\n"
+        ),
+    ),
+    EvalCase(
+        id="oracle-add-not-null-paren",
+        stack="oracle/liquibase-sql",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("NOT NULL", "Oracle"),
+        diff=(
+            "diff --git a/db/oracle/V7__region.sql b/db/oracle/V7__region.sql\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+ALTER TABLE orders ADD (region VARCHAR2(10) NOT NULL, note VARCHAR2(200));\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-oracle-online-index",
+        stack="oracle",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/db/oracle/V8__region_idx.sql b/db/oracle/V8__region_idx.sql\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+CREATE INDEX ix_orders_region ON orders (region) ONLINE;\n"
+        ),
+    ),
+    # --- ORM migration tools ---
+    EvalCase(
+        id="django-addfield-not-null",
+        stack="python/django",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("NOT NULL", "Django"),
+        diff=(
+            "diff --git a/app/billing/migrations/0007_invoice_currency.py b/app/billing/migrations/0007_invoice_currency.py\n"
+            "@@ -0,0 +1,9 @@\n"
+            "+from django.db import migrations, models\n"
+            "+class Migration(migrations.Migration):\n"
+            "+    dependencies = [('billing', '0006_auto')]\n"
+            "+    operations = [\n"
+            "+        migrations.AddField(\n"
+            "+            model_name='invoice', name='currency',\n"
+            "+            field=models.CharField(max_length=3, default='USD'),\n"
+            "+        ),\n"
+            "+    ]\n"
+        ),
+    ),
+    EvalCase(
+        id="clean-django-nullable-field",
+        stack="python/django",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/app/billing/migrations/0008_invoice_memo.py b/app/billing/migrations/0008_invoice_memo.py\n"
+            "@@ -0,0 +1,6 @@\n"
+            "+from django.db import migrations, models\n"
+            "+class Migration(migrations.Migration):\n"
+            "+    dependencies = [('billing', '0007_invoice_currency')]\n"
+            "+    operations = [\n"
+            "+        migrations.AddField('invoice', 'memo', models.TextField(null=True)),\n"
+            "+    ]\n"
+        ),
+    ),
+    EvalCase(
+        id="alembic-drop-column",
+        stack="python/alembic",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("Dropping", "Alembic"),
+        diff=(
+            "diff --git a/alembic/versions/3f2a_drop_legacy.py b/alembic/versions/3f2a_drop_legacy.py\n"
+            "@@ -0,0 +1,4 @@\n"
+            "+from alembic import op\n"
+            "+revision = '3f2a'\n"
+            "+def upgrade():\n"
+            "+    op.drop_column('accounts', 'legacy_code')\n"
+        ),
+    ),
+    EvalCase(
+        id="rails-index-not-concurrent",
+        stack="ruby/rails",
+        lens="rolling-migration",
+        expected_verdict="nonblocking",
+        expected_keywords=("concurrently",),
+        diff=(
+            "diff --git a/db/migrate/20261201120000_index_orders.rb b/db/migrate/20261201120000_index_orders.rb\n"
+            "@@ -0,0 +1,5 @@\n"
+            "+class IndexOrders < ActiveRecord::Migration[7.1]\n"
+            "+  def change\n"
+            "+    add_index :orders, :user_id\n"
+            "+  end\n"
+            "+end\n"
+        ),
+    ),
+    EvalCase(
+        id="prisma-required-field",
+        stack="typescript/prisma",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("@default", "Prisma"),
+        diff=(
+            "diff --git a/prisma/schema.prisma b/prisma/schema.prisma\n"
+            "@@ -12,6 +12,7 @@ model Account {\n"
+            "   id     Int    @id @default(autoincrement())\n"
+            "+  region String\n"
+            " }\n"
+        ),
+    ),
+    EvalCase(
+        id="liquibase-rename-column",
+        stack="java/liquibase",
+        lens="rolling-migration",
+        expected_verdict="blocker",
+        expected_keywords=("Renaming", "Liquibase"),
+        diff=(
+            "diff --git a/db/changelog/changes/004-rename.yaml b/db/changelog/changes/004-rename.yaml\n"
+            "@@ -0,0 +1,7 @@\n"
+            "+databaseChangeLog:\n"
+            "+  - changeSet:\n"
+            "+      id: 4\n"
+            "+      changes:\n"
+            "+        - renameColumn:\n"
+            "+            tableName: accounts\n"
+            "+            oldColumnName: name\n"
         ),
     ),
 )

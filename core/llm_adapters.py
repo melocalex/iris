@@ -1,46 +1,87 @@
-"""Provider-specific LLM adapters and native tool-calling message formatters."""
+"""Provider-specific LLM adapters, a pluggable provider registry, ordered fallback, and native wire formatters."""
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from dataclasses import dataclass
+from typing import Any, Callable
 
 from . import config, secrets
+from .llm_http import AnthropicAdapter, OpenAICompatibleAdapter, OpenRouterAdapter
+from .llm_types import CreditExhaustedError, ModelAdapter, ModelResponse, ProviderUnavailableError
+
+__all__ = [
+    "AnthropicAdapter",
+    "CreditExhaustedError",
+    "FakeAdapter",
+    "FallbackAdapter",
+    "ModelAdapter",
+    "ModelResponse",
+    "OpenAICompatibleAdapter",
+    "OpenRouterAdapter",
+    "ProviderSpec",
+    "ProviderUnavailableError",
+    "build_adapter",
+    "format_assistant_tool_message",
+    "format_tool_result_messages",
+    "provider_spec",
+    "register_provider",
+    "registered_providers",
+    "wire_format",
+]
+
+# --------------------------------------------------------------------------------------------
+# Provider registry
+# --------------------------------------------------------------------------------------------
+
+WIRE_ANTHROPIC = "anthropic"
+WIRE_OPENAI = "openai"
 
 
-class CreditExhaustedError(RuntimeError):
-    """Raised when the LLM provider rejects requests due to depleted credits or spend limits."""
+@dataclass(frozen=True)
+class ProviderSpec:
+    """How to build one chat provider.
+
+    `wire` selects the native tool-calling message format (`anthropic` or `openai`); anything else
+    falls back to a plain JSON transcript. `factory(settings, api_key, llm_cfg)` returns a `ModelAdapter`.
+    """
+
+    name: str
+    wire: str
+    factory: Callable[[config.ProviderSettings, str, config.LLMConfig], ModelAdapter]
+    needs_key: bool = True
+    default_base_url: str = ""
 
 
-@dataclass
-class ModelResponse:
-    text: str
-    tool_calls: list[dict[str, Any]] = field(default_factory=list)
-    input_tokens: int = 0
-    cache_write_tokens: int = 0
-    cache_read_tokens: int = 0
-    output_tokens: int = 0
+_PROVIDERS: dict[str, ProviderSpec] = {}
 
 
-class ModelAdapter(Protocol):
-    provider: str
-    model: str
+def register_provider(spec: ProviderSpec) -> None:
+    """Register (or replace) a chat provider. Plug-ins call this at import time."""
+    _PROVIDERS[spec.name.strip().lower()] = spec
 
-    def call(
-        self,
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        *,
-        max_tokens: int,
-    ) -> ModelResponse: ...
+
+def provider_spec(name: str) -> ProviderSpec:
+    try:
+        return _PROVIDERS[name.strip().lower()]
+    except KeyError:
+        raise ValueError(
+            f"Unknown LLM provider: {name!r} (registered: {', '.join(sorted(_PROVIDERS))})"
+        ) from None
+
+
+def registered_providers() -> tuple[str, ...]:
+    return tuple(sorted(_PROVIDERS))
+
+
+def wire_format(provider: str) -> str:
+    spec = _PROVIDERS.get((provider or "").strip().lower())
+    return spec.wire if spec else ""
 
 
 def format_assistant_tool_message(provider: str, response: ModelResponse) -> dict[str, Any]:
     """Build a provider-native assistant message preserving exact tool call IDs and arguments."""
-    if provider == "anthropic":
+    wire = wire_format(provider)
+    if wire == WIRE_ANTHROPIC:
         content: list[dict[str, Any]] = []
         if response.text:
             content.append({"type": "text", "text": response.text})
@@ -53,7 +94,7 @@ def format_assistant_tool_message(provider: str, response: ModelResponse) -> dic
             })
         return {"role": "assistant", "content": content}
 
-    if provider == "openrouter":
+    if wire == WIRE_OPENAI:
         return {
             "role": "assistant",
             "content": response.text or None,
@@ -74,8 +115,9 @@ def format_assistant_tool_message(provider: str, response: ModelResponse) -> dic
 
 
 def format_tool_result_messages(provider: str, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build provider-native tool result messages matching Anthropic or OpenAI/OpenRouter APIs."""
-    if provider == "anthropic":
+    """Build provider-native tool result messages matching Anthropic or OpenAI-compatible APIs."""
+    wire = wire_format(provider)
+    if wire == WIRE_ANTHROPIC:
         return [{
             "role": "user",
             "content": [
@@ -89,13 +131,18 @@ def format_tool_result_messages(provider: str, results: list[dict[str, Any]]) ->
             ],
         }]
 
-    if provider == "openrouter":
+    if wire == WIRE_OPENAI:
         return [
             {"role": "tool", "tool_call_id": r["id"], "content": r["content"]}
             for r in results
         ]
 
     return [{"role": "user", "content": json.dumps(results, ensure_ascii=False)}]
+
+
+# --------------------------------------------------------------------------------------------
+# Adapters
+# --------------------------------------------------------------------------------------------
 
 
 class FakeAdapter:
@@ -126,88 +173,35 @@ class FakeAdapter:
         self.recorded_messages.append([dict(m) for m in messages])
         idx = min(self.calls, len(self._script) - 1)
         self.calls += 1
-        return self._script[idx]
+        item = self._script[idx]
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
-class AnthropicAdapter:
-    """Direct Anthropic Messages API adapter using stdlib HTTP (zero mandatory SDK dependency)."""
+class FallbackAdapter:
+    """Ordered provider chain. Moves to the next provider on credit/availability errors.
 
-    provider = "anthropic"
+    Provider-native tool messages cannot be replayed to a provider with another wire format, so once
+    a turn has tool-call history only providers sharing the active provider's wire format are tried.
+    `provider`/`model` always reflect the provider that answered last (the engine reads them for
+    message formatting, cost, and usage records).
+    """
 
-    def __init__(self, model: str, api_key: str, *, effort: str = "medium") -> None:
-        self.model = model
-        self.api_key = api_key
-        self.effort = config.parse_effort(effort)
+    def __init__(self, adapters: list[ModelAdapter]) -> None:
+        if not adapters:
+            raise ValueError("FallbackAdapter needs at least one adapter")
+        self.adapters = list(adapters)
+        self._active: ModelAdapter = self.adapters[0]
+        self.errors: list[str] = []
 
-    def call(
-        self,
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        *,
-        max_tokens: int,
-    ) -> ModelResponse:
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": max_tokens,
-            "system": system_prompt,
-            "messages": messages,
-        }
-        if tools:
-            payload["tools"] = [
-                {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "input_schema": t.get("parameters") or {"type": "object", "properties": {}},
-                }
-                for t in tools
-            ]
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={
-                "x-api-key": self.api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            body = secrets.redact(exc.read().decode("utf-8", "ignore")[:300])
-            if exc.code == 402 or "credit balance" in body.lower() or "spend_limit" in body.lower():
-                raise CreditExhaustedError(f"Anthropic billing/credit limit ({exc.code}): {body}") from exc
-            raise RuntimeError(f"Anthropic HTTP {exc.code}: {body}") from exc
+    @property
+    def provider(self) -> str:
+        return self._active.provider
 
-        text_parts: list[str] = []
-        calls: list[dict[str, Any]] = []
-        for block in data.get("content") or []:
-            if block.get("type") == "text":
-                text_parts.append(str(block.get("text") or ""))
-            elif block.get("type") == "tool_use":
-                calls.append({"id": block["id"], "name": block["name"], "arguments": block.get("input") or {}})
-        usage = data.get("usage") or {}
-        return ModelResponse(
-            text="\n".join(text_parts).strip(),
-            tool_calls=calls,
-            input_tokens=int(usage.get("input_tokens") or 0),
-            cache_write_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-            cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
-            output_tokens=int(usage.get("output_tokens") or 0),
-        )
-
-
-class OpenRouterAdapter:
-    """OpenRouter OpenAI-compatible adapter enforcing `provider.data_collection`."""
-
-    provider = "openrouter"
-
-    def __init__(self, model: str, api_key: str, *, data_collection: str = "deny") -> None:
-        self.model = model
-        self.api_key = api_key
-        self.data_collection = data_collection
+    @property
+    def model(self) -> str:
+        return self._active.model
 
     def call(
         self,
@@ -217,63 +211,116 @@ class OpenRouterAdapter:
         *,
         max_tokens: int,
     ) -> ModelResponse:
-        msgs = [{"role": "system", "content": system_prompt}, *messages]
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": max_tokens,
-            "messages": msgs,
-            "provider": {"data_collection": self.data_collection},
-        }
-        if tools:
-            payload["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": t["name"],
-                        "description": t["description"],
-                        "parameters": t.get("parameters") or {"type": "object", "properties": {}},
-                    },
-                }
-                for t in tools
-            ]
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            body = secrets.redact(exc.read().decode("utf-8", "ignore")[:300])
-            if exc.code == 402:
-                raise CreditExhaustedError(f"OpenRouter out of credits (402): {body}") from exc
-            raise RuntimeError(f"OpenRouter HTTP {exc.code}: {body}") from exc
+        if _has_tool_history(messages):
+            wire = wire_format(self._active.provider)
+            candidates = [a for a in self.adapters if a is self._active or (wire and wire_format(a.provider) == wire)]
+        else:
+            candidates = self.adapters
+        errors: list[str] = []
+        only_credit = True
+        for adapter in candidates:
+            try:
+                resp = adapter.call(system_prompt, messages, tools, max_tokens=max_tokens)
+            except (CreditExhaustedError, ProviderUnavailableError) as exc:
+                only_credit = only_credit and isinstance(exc, CreditExhaustedError)
+                errors.append(f"{adapter.provider}: {secrets.redact(str(exc))[:200]}")
+                continue
+            self._active = adapter
+            self.errors = errors
+            return resp
+        self.errors = errors
+        if only_credit:
+            raise CreditExhaustedError("All LLM providers are out of credits: " + "; ".join(errors))
+        raise ProviderUnavailableError("All LLM providers failed: " + "; ".join(errors))
 
-        msg = ((data.get("choices") or [{}])[0]).get("message") or {}
-        calls: list[dict[str, Any]] = []
-        for tc in msg.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            raw_args = fn.get("arguments") or "{}"
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-            calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
-        usage = data.get("usage") or {}
-        return ModelResponse(
-            text=str(msg.get("content") or "").strip(),
-            tool_calls=calls,
-            input_tokens=int(usage.get("prompt_tokens") or 0),
-            output_tokens=int(usage.get("completion_tokens") or 0),
+
+def _has_tool_history(messages: list[dict[str, Any]]) -> bool:
+    for m in messages:
+        if m.get("role") == "tool" or m.get("tool_calls"):
+            return True
+        content = m.get("content")
+        if isinstance(content, list) and any(
+            isinstance(b, dict) and b.get("type") in ("tool_use", "tool_result") for b in content
+        ):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------------------------
+# Built-in providers
+# --------------------------------------------------------------------------------------------
+
+
+def _openai_compatible(name: str, label: str, base_url: str, *, token_param: str = "max_tokens") -> ProviderSpec:
+    def factory(s: config.ProviderSettings, key: str, _llm: config.LLMConfig) -> ModelAdapter:
+        return OpenAICompatibleAdapter(
+            provider=name,
+            model=s.model,
+            api_key=key,
+            base_url=s.base_url or base_url,
+            label=label,
+            token_param=token_param,
         )
+
+    return ProviderSpec(name=name, wire=WIRE_OPENAI, factory=factory, default_base_url=base_url)
+
+
+register_provider(ProviderSpec(
+    name="anthropic",
+    wire=WIRE_ANTHROPIC,
+    factory=lambda s, key, llm: AnthropicAdapter(s.model, key, effort=llm.effort, base_url=s.base_url),
+))
+register_provider(ProviderSpec(
+    name="openrouter",
+    wire=WIRE_OPENAI,
+    factory=lambda s, key, llm: OpenRouterAdapter(
+        s.model, key, data_collection=llm.data_collection, base_url=s.base_url
+    ),
+))
+# OpenAI reasoning models reject `max_tokens`; `max_completion_tokens` works for every current model.
+register_provider(_openai_compatible(
+    "openai", "OpenAI", "https://api.openai.com/v1", token_param="max_completion_tokens"
+))
+register_provider(_openai_compatible(
+    "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"
+))
+register_provider(ProviderSpec(
+    name="ollama",
+    wire=WIRE_OPENAI,
+    needs_key=False,
+    default_base_url="http://127.0.0.1:11434/v1",
+    factory=lambda s, key, llm: OpenAICompatibleAdapter(
+        provider="ollama",
+        model=s.model,
+        api_key=key,
+        base_url=s.base_url or "http://127.0.0.1:11434/v1",
+        label="Ollama",
+    ),
+))
+register_provider(ProviderSpec(
+    name="fake",
+    wire="",
+    needs_key=False,
+    factory=lambda s, key, llm: FakeAdapter(),
+))
 
 
 def build_adapter(cfg: config.AgentConfig, *, environ: dict[str, str] | None = None) -> ModelAdapter:
-    if cfg.llm.provider == "fake":
-        return FakeAdapter()
-    key_env = cfg.llm.api_key_env(cfg.prefix)
-    api_key = secrets.get_secret(key_env, required=True, environ=environ) or ""
-    if cfg.llm.provider == "anthropic":
-        return AnthropicAdapter(cfg.llm.model, api_key, effort=cfg.llm.effort)
-    if cfg.llm.provider == "openrouter":
-        return OpenRouterAdapter(cfg.llm.model, api_key, data_collection=cfg.llm.data_collection)
-    raise ValueError(f"Unknown LLM provider: {cfg.llm.provider!r}")
+    """Build the configured provider chain. One provider returns its adapter; several return a FallbackAdapter.
+
+    Every enabled provider must resolve its key at boot (fail fast), so a broken fallback is caught
+    before it is needed.
+    """
+    active = cfg.llm.active_providers
+    if not active:
+        raise ValueError("No LLM provider is enabled (llm.enabled=false or every provider disabled)")
+    adapters: list[ModelAdapter] = []
+    for settings in active:
+        spec = provider_spec(settings.name)
+        key = ""
+        if spec.needs_key:
+            key = secrets.get_secret(cfg.llm.api_key_env(cfg.prefix, settings.name), required=True, environ=environ) or ""
+        elif cfg.llm.api_key_env(cfg.prefix, settings.name):
+            key = secrets.get_secret(cfg.llm.api_key_env(cfg.prefix, settings.name), environ=environ) or ""
+        adapters.append(spec.factory(settings, key, cfg.llm))
+    return adapters[0] if len(adapters) == 1 else FallbackAdapter(adapters)

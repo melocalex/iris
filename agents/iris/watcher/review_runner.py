@@ -1,25 +1,18 @@
-"""Per-PR review pipeline: Stage 0 preflight -> native/OCR review -> optional Claude audit -> publish."""
+"""Per-PR review pipeline: Stage 0 preflight -> configurable review layers (OCR / LLM / deep audit) -> publish."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Callable
 
 from core import engine, review, shield
 from core.memory import Memory
 
+from core.review_config import ReviewLayersConfig
+
 from .. import approval, audit, preflight, status
-
-
-def _extract_json_object(text: str) -> dict[str, Any]:
-    raw = (text or "").strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
-    start, end = raw.find("{"), raw.rfind("}")
-    if start == -1 or end <= start:
-        raise ValueError("Model output did not contain a JSON object")
-    return json.loads(raw[start : end + 1])
+from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
+from . import layers
 
 
 def execute_pr_review(
@@ -39,6 +32,9 @@ def execute_pr_review(
     post_status: bool = False,
     is_post_merge: bool = False,
     custom_rules_path: Path | None = None,
+    layers_config: ReviewLayersConfig | None = None,
+    engines: dict[str, ReviewEngine] | None = None,
+    clone: Path | None = None,
 ) -> dict[str, Any]:
     """Run one complete deterministic PR review pipeline with its own SQLite connection."""
     pr_num = int(pr["number"])
@@ -77,18 +73,38 @@ def execute_pr_review(
         "question, before_merge, good, capabilities, unmapped."
     )
 
+    ctx = ReviewContext(
+        repo=repo,
+        pr_number=pr_num,
+        head_sha=head_sha,
+        title=title,
+        body=body,
+        diff=diff,
+        prompt=prompt,
+        reviewer_prompt=reviewer_prompt,
+        nonce=nonce,
+        stage0=stage0,
+        base_sha=str((pr.get("base") or {}).get("sha") or ""),
+        fetch_ref=f"pull/{pr_num}/head",
+        clone=clone,
+    )
+    single: ReviewEngine | None = None
     if review_fn is not None:
-        raw_result = review_fn(prompt, stage0)
+        single = FnEngine(review_fn, name="llm")
     elif adapter is not None:
-        resp = adapter.call(
-            f"{reviewer_prompt}\n\n{shield.fence_rule(nonce)}",
-            [{"role": "user", "content": prompt}],
-            [],
-            max_tokens=4096,
-        )
-        raw_result = _extract_json_object(resp.text)
+        single = LLMEngine(adapter)
+
+    if layers_config is not None:
+        # Layered mode: Stage 0 always ran above; optional layers come from config, repo, paths and risk.
+        available = dict(engines or {})
+        if single is not None:
+            available.setdefault("llm", single)
+        plan = layers.plan_layers(layers_config, repo=repo, touched_files=touched, risk_reasons=reasons)
+        raw_result = layers.run_layers(plan, available, ctx)
+    elif single is not None:
+        raw_result = single.review(ctx)
     else:
-        raise ValueError("Either review_fn or adapter must be provided")
+        raise ValueError("Either review_fn, adapter, or layers_config must be provided")
 
     validated = review.validate_review_dict(raw_result, touched_files=touched or None)
     commentable = review.parse_commentable_lines(diff)
