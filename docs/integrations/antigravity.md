@@ -27,6 +27,22 @@ export GEMINI_API_KEY="your_api_key_here"
 ```
 `run_antigravity_review()` spawns `LocalAgentConfig` in **read-only mode** (no write/shell tools), fences untrusted PR body/diff behind a cryptographic nonce, and returns structured JSON validated by `core/review/`.
 
+### As a review layer
+The SDK engine is registered as the `antigravity` deep engine ([`../review-layers.md`](../review-layers.md)).
+Install it with `pip install -e ".[antigravity]"`, then:
+```yaml
+review:
+  layers: [stage0, llm, deep]
+  deep:
+    engines: [antigravity]        # or [claude_cli, antigravity] to fall back from Claude Code CLI
+    when: risk
+```
+If the SDK or `GEMINI_API_KEY` is missing, the deep layer reports a coverage gap, so the review is
+`partial` and never `clean`. It does not crash.
+
+Gemini models can also be the native `llm` layer through Gemini's OpenAI-compatible endpoint
+(`llm.providers: [{name: gemini}]` with `IRIS_GEMINI_API_KEY`). See [`../llm-providers.md`](../llm-providers.md).
+
 ## Pairing with OpenBot
 1. Create an **Iris** agent in OpenBot (`OpenBot.app` → New Agent), set her avatar to `assets/iris-avatar.png`, and paste `openbot/AGENTS.md` + `agents/iris/reviewer.md` as her instructions.
 2. Add the same `iris-harness` MCP entry to OpenBot's MCP servers so OpenBot always runs Iris's Python Shield & Stage 0 checks before finalizing reviews.

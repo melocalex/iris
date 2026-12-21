@@ -16,8 +16,19 @@ release_logins: []            # Extra GitHub logins allowed to run `@iris releas
 retention_days: 0             # 0 = disabled; >0 prunes ephemeral history older than N days
 
 llm:
-  provider: anthropic         # anthropic | openrouter | fake
+  enabled: true               # false = no LLM at all (Stage 0 / OCR-only reviews keep working)
+  provider: anthropic         # legacy single provider; `providers` below takes precedence when set
   model: claude-sonnet-4-5
+  # Ordered fallback chain (docs/llm-providers.md). Providers: anthropic | openai | openrouter | gemini | ollama
+  # providers:
+  #   - name: anthropic
+  #     model: claude-sonnet-4-5
+  #   - name: openai
+  #     model: gpt-5
+  #   - name: ollama
+  #     model: qwen2.5-coder
+  #     base_url: http://127.0.0.1:11434/v1
+  #     enabled: false
   review_model: claude-sonnet-4-5
   effort: medium
   review_effort: high
@@ -32,8 +43,20 @@ review:
   review_drafts: false
   post_merge: true            # Review PRs merged before review completed
   require_approval_dm: false
-  engine: native              # native | ocr (Open Code Review on sanitized snapshots)
-  enable_claude_cli: true     # Disabled automatically when env starts with 'prod'
+  engine: native              # legacy: native = layers [llm], ocr = layers [ocr]
+  enable_claude_cli: true     # Allows the `claude_cli` deep engine; must be false in prod
+  # Layers after the always-on Stage 0 preflight (docs/review-layers.md): ocr | llm | deep
+  layers: [stage0, llm]
+  deep:
+    engines: [claude_cli, antigravity]   # ordered fallback
+    when: risk                          # always | risk | never
+  # overrides:                          # first match wins
+  #   - repo: your-github-org/your-web
+  #     layers: [ocr]
+  #   - repo: your-github-org/your-api
+  #     paths: ["migrations/*"]
+  #     layers: [llm, deep]
+  #     deep_when: always
 
 updates:
   ocr: true

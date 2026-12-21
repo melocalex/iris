@@ -1,0 +1,99 @@
+# Layered Reviews
+
+Every PR goes through **Stage 0** (the deterministic preflight: SQL and ORM migrations, Python AST,
+JS/TS, CI checks, custom rules). Stage 0 always runs and spends no tokens. After it, Iris runs the
+optional layers you choose:
+
+| Layer | Engine(s) | Needs |
+| --- | --- | --- |
+| `ocr` | Open Code Review on a sanitized two-commit snapshot | `ocr` binary, local clone |
+| `llm` | Native review through the LLM provider chain ([`llm-providers.md`](llm-providers.md)) | an enabled provider |
+| `deep` | `claude_cli` (read-only `git archive` snapshot), then `antigravity` (SDK), in order | `review.enable_claude_cli` / `google-antigravity` |
+
+Layers run in a fixed order: `ocr`, then `llm`, then `deep`.
+
+## Configuration
+
+```yaml
+review:
+  layers: [stage0, llm, deep]     # stage0 is implicit; [] or [stage0] = Stage 0 only
+  deep:
+    engines: [claude_cli, antigravity]   # ordered fallback
+    when: risk                   # always | risk (auth, payments, migrations, CI, large diffs) | never
+  overrides:                     # YAML only; the first match wins
+    - repo: your-org/docs-site
+      layers: [stage0]           # no LLM spend on docs
+    - repo: your-org/api
+      paths: ["migrations/*", "src/billing/*"]
+      layers: [ocr, llm, deep]
+      deep_when: always
+```
+
+Common setups:
+
+- **Only OCR, no deep review:** `layers: [ocr]`
+- **Stage 0 only (no LLM at all):** `layers: [stage0]` plus `llm.enabled: false`
+- **LLM always, deep audit on risky PRs:** `layers: [llm, deep]` with `deep.when: risk`
+
+Env overrides: `IRIS_REVIEW_LAYERS=ocr,llm`, `IRIS_REVIEW_DEEP_ENGINES=antigravity`,
+`IRIS_REVIEW_DEEP_WHEN=always`. The legacy `review.engine: native|ocr` still works and maps to
+`layers: [llm]` / `layers: [ocr]` when `review.layers` is not set. `override.paths` patterns use
+`fnmatch`, so `*` also matches `/`.
+
+## Invariants
+
+- **The verdict is derived in code** from the merged, validated findings (`core/review/`); no layer
+  picks a label.
+- **A layer that was planned but produced nothing** (tool missing, error, quota, every deep engine
+  failed) makes coverage `partial`, so the verdict cannot be `clean`.
+- **Stage 0 alone is never `clean`.** With zero alerts it is `inconclusive` (no operator approval
+  prompt); with alerts, they become findings and set the verdict.
+- **No Stage 0 finding is dropped.** When no layer that was shown the Stage 0 alerts produced a result
+  (Stage 0 only, OCR only), the alerts are added as findings with deterministic evidence.
+  Alerts on the same file and category are grouped at the highest severity.
+- When several layers run, findings are concatenated with layer-prefixed ids (`L1.A1`, `L2.A1`). The
+  summary comes from the deepest layer that ran.
+
+## Programmatic use
+
+```python
+from agents.iris.review_engines import build_engines
+from agents.iris.watcher import execute_pr_review
+from core import config, engine
+
+cfg = config.AgentConfig.from_sources(yaml_path=Path("config/iris.yml"))
+adapter = engine.build_adapter(cfg) if cfg.llm.active_providers else None
+engines = build_engines(cfg, adapter=adapter)
+
+result = execute_pr_review(
+    mem=mem, repo=repo, pr=pr, diff=diff, checks=checks, reviewer_prompt=rules,
+    layers_config=cfg.review_layers, engines=engines, clone=Path(cfg.clones_dir) / repo,
+)
+```
+
+The `ocr` and `claude_cli` engines need `clone`, the local object clone used to export snapshots.
+Without it, those layers report a coverage gap instead of failing the review.
+
+`execute_pr_review(review_fn=...)` and `execute_pr_review(adapter=...)` without `layers_config` keep
+the previous single-engine behaviour.
+
+> The daemon (`python -m agents.iris --run`) does not start the PR watcher yet, so these settings
+> apply when you drive `run_watch_sweep` / `execute_pr_review` yourself. Wiring the watcher into the
+> daemon is a planned follow-up.
+
+## Adding an engine
+
+```python
+from agents.iris.review_engines import register_engine
+
+class SemgrepEngine:
+    name = "semgrep"
+    sees_stage0 = False        # it does not read Stage 0 alerts, so they are added to its result
+
+    def review(self, ctx):     # ctx: ReviewContext (diff, prompt, clone, head/base SHA, Stage 0)
+        return {"coverage": "complete", "findings": [...]}
+
+register_engine("semgrep", lambda cfg: SemgrepEngine())
+```
+
+Then use it as a deep engine: `review.deep.engines: [semgrep, claude_cli]`.
