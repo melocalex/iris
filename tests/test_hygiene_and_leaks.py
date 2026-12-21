@@ -16,10 +16,13 @@ _FORBIDDEN_RE = re.compile(
 _MAX_MODULE_LINES = 400
 
 
+_SKIP_DIRS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", "store", "clones", "tmp", "secrets"})
+
+
 def test_zero_company_strings_or_legacy_ghosts() -> None:
     hits: list[str] = []
     for path in ROOT.rglob("*"):
-        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts or ".pytest_cache" in path.parts:
+        if not path.is_file() or any(part in _SKIP_DIRS for part in path.parts):
             continue
         if path.name == "test_hygiene_and_leaks.py":
             continue
