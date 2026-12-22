@@ -15,9 +15,14 @@ from core.review_config import ReviewLayersConfig
 
 from .. import approval, audit, feedback, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
-from . import followup, layers
+from . import conversation, followup, layers
 from .batches import plan_batches
 from .routing import risk_class
+
+
+def review_key(kind: str, repo: str, number: int, head_sha: str, review_round: int) -> str:
+    """Dedup key of one review. Each review request for the same commit starts a new round."""
+    return f"{kind}:{repo}#{number}:{head_sha}" + (f":{review_round}" if review_round else "")
 
 
 def execute_pr_review(
@@ -45,6 +50,8 @@ def execute_pr_review(
     diff_limit: int = 12_000,
     load_source: Callable[[str, str, str], str] | None = None,
     open_repo: Callable[[str, str], RepoReader] | None = None,
+    review_round: int = 0,
+    replies: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run one complete deterministic PR review pipeline with its own SQLite connection."""
     pr_num = int(pr["number"])
@@ -98,6 +105,7 @@ def execute_pr_review(
             provenance=shield.Provenance("github:alerts", True),
         )
         prior_block = followup.prompt_block(priors, diff, content if scope else diff, nonce)
+        prior_block += conversation.reply_block(replies or [], nonce)
         prompt = (
             scope + f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
             f"Stage 0 structural alerts: {fenced_alerts}\n"
@@ -171,7 +179,7 @@ def execute_pr_review(
         diff_truncated=stage0["diff_truncated"] and not batches,
     )
     follow = followup.follow_up(
-        validated, priors, mem.finding_ids(repo, pr_num), diff, head_sha
+        validated, priors, mem.finding_ids(repo, pr_num), diff, head_sha, same_commit=review_round > 0
     )
     validated = follow.review
     carried = {id(f) for f in follow.carried}
@@ -246,6 +254,7 @@ def execute_pr_review(
         "repo": repo,
         "pr_number": pr_num,
         "head_sha": head_sha,
+        "round": review_round,
         "verdict": validated.verdict,
         "event": gh_event,
         "post_merge": is_post_merge,
@@ -264,7 +273,7 @@ def execute_pr_review(
             receipt,
             actor="watcher",
             source_type="github:review",
-            dedup_key=f"ready:{repo}#{pr_num}:{head_sha}",
+            dedup_key=review_key("ready", repo, pr_num, head_sha, review_round),
         )
         # The commit status describes the verdict itself, not the hidden-advisory note.
         state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
@@ -298,7 +307,7 @@ def finish_review(mem: Memory, receipt: dict[str, Any], title: str) -> str:
         receipt,
         actor="watcher",
         source_type="github:review",
-        dedup_key=f"review:{repo}#{pr_num}:{head_sha}",
+        dedup_key=review_key("review", repo, pr_num, head_sha, int(receipt.get("round") or 0)),
     )
     if not receipt["post_merge"] and receipt["verdict"] == "clean":
         return approval.request_operator_approval(

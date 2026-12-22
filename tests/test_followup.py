@@ -130,6 +130,12 @@ def test_a_downgraded_repeat_keeps_the_blocker(pr):
     assert pr.review(FIRST, [{**BLOCKER, "severity": "suggestion"}])["verdict"] == "blocker"
 
 
+def test_same_commit_cannot_resolve(pr):
+    pr.review(FIRST, [BLOCKER, NIT])
+    out = pr.review(FIRST, prior=says("resolved") + says("resolved", "A2"), review_round=1)
+    assert out["verdict"] == "blocker" and out["prior_states"] == ["kept", "kept"]
+
+
 def test_stage0_and_hidden_findings_are_not_followed(pr):
     pr.review(patch("requests.get(url, verify=False)", path="a.py"), [])
     assert pr.rows() and not Memory(pr.conn).open_findings("org/api", 5)

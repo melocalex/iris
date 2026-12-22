@@ -9,7 +9,9 @@ from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
 from .review_engines import LLMEngine, build_engines
+from .status import STATUS_CONTEXT
 from .watcher import WatchSweepError, run_watch_sweep
+from .watcher.conversation import collect
 from .watcher.usage import MeteredAdapter
 from .watcher.routing import configured_router
 
@@ -25,6 +27,8 @@ def validate_runtime(cfg):
         raise ValueError("review.repo_context requires clones_dir")
     if cfg.repo_context and cfg.llm.max_tool_steps < 2:
         raise ValueError("review.repo_context requires llm.max_tool_steps of 2 or more")
+    if cfg.pr_comments and not cfg.post_reviews:
+        raise ValueError("review.pr_comments requires review.post_reviews")
     if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
@@ -73,6 +77,23 @@ def watch_once(cfg, path, github, engines, metrics, rules):
         cache = Path(cfg.clones_dir) / "_context" / f"{repo}.git"
         return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", sha, token=github.token())
 
+    def release(repo, sha, description):
+        status(repo, sha, STATUS_CONTEXT, "success", description)
+
+    def comments(repo, prs, last_reviews):
+        try:
+            counts = collect(
+                path, repo, prs, last_reviews,
+                github=github, handle=cfg.slug, release_logins=cfg.release_logins,
+                release=release if cfg.post_status else None,
+            )
+        except Exception as exc:
+            # Reviews of new commits go on. The task still reports the failure.
+            failures.append(f"{repo} comments ({type(exc).__name__})")
+            return
+        metrics.inc("iris_comment_requests_total", counts["requests"])
+        metrics.inc("iris_releases_total", counts["releases"])
+
     prompt = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
     failures = []
     for repo in dict.fromkeys(cfg.watched_repos):
@@ -91,6 +112,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 verify_head=verify,
                 load_source=github.get_source,
                 open_repo=open_repo if cfg.repo_context else None,
+                collect_comments=comments if cfg.pr_comments else None,
                 reviewer_prompt=prompt,
                 layers_config=cfg.review_layers,
                 engines=engines,

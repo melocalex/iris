@@ -78,6 +78,7 @@ class GitHubApp:
         self.user_agent = user_agent
         self.permissions = permissions
         self._cached_token: str = ""
+        self._login: str = ""
         self._token_expires_at: float = 0.0
 
     def token(self) -> str:
@@ -101,6 +102,22 @@ class GitHubApp:
         self._cached_token = data["token"]
         self._token_expires_at = time.time() + 3300
         return self._cached_token
+
+    def login(self) -> str:
+        """Login that GitHub shows on comments of this App. An installation token cannot read it."""
+        if not self._login:
+            req = urllib.request.Request(
+                f"{GITHUB_API}/app",
+                headers={
+                    "Authorization": f"Bearer {sign_app_jwt(self.app_id, self.pem_path)}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": self.user_agent,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                self._login = f"{json.loads(resp.read().decode('utf-8'))['slug']}[bot]"
+        return self._login
 
     def request(
         self,
@@ -163,6 +180,16 @@ class GitHubApp:
     def get_pr_commits(self, repo: str, number: int, *, per_page: int = 100) -> list[dict[str, Any]]:
         # GitHub lists at most 250 commits per PR.
         return self._get_all_pages(f"/repos/{repo}/pulls/{number}/commits", per_page=per_page, max_pages=3)
+
+    def list_comments_since(self, repo: str, kind: str, since: str) -> list[dict[str, Any]]:
+        """Newest comments of all PRs in one call: kind "issues" (conversation) or "pulls" (inline)."""
+        if kind not in ("issues", "pulls"):
+            raise ValueError(f"Invalid comment kind: {kind!r}")
+        query = f"sort=created&direction=desc&since={urllib.parse.quote(since, safe='')}"
+        return self._get_all_pages(f"/repos/{repo}/{kind}/comments?{query}", per_page=100, max_pages=5)
+
+    def list_review_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
+        return self._get_all_pages(f"/repos/{repo}/pulls/{number}/comments", per_page=100, max_pages=10)
 
     def _get_all_pages(self, path: str, *, per_page: int, max_pages: int) -> list[dict[str, Any]]:
         """Follow page numbers until a short page, so large PRs are not silently read in part."""

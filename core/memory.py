@@ -223,6 +223,15 @@ class Memory:
         keys = ("row_id", "id", "severity", "category", "path", "line", "claim", "evidence")
         return [dict(zip(keys, row)) for row in rows]
 
+    def release_blockers(self, repo: str, pr_number: int) -> None:
+        """A person overrode these blockers. The next commit gets a fresh review instead of an old hold."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE review_findings SET status = 'withdrawn' WHERE repo = ? AND pr_number = ? "
+                "AND status = 'open' AND severity = 'blocker' AND evidence IS NOT NULL",
+                (repo, pr_number),
+            )
+
     def finding_ids(self, repo: str, pr_number: int, *, limit: int = 1000) -> set[str]:
         rows = self.conn.execute(
             "SELECT finding_key FROM review_findings WHERE repo = ? AND pr_number = ? ORDER BY id DESC LIMIT ?",

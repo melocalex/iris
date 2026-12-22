@@ -211,6 +211,7 @@ class AgentConfig:
     max_batches: int = 1
     diff_limit: int = 12_000
     repo_context: bool = False
+    pr_comments: bool = False
     watch_enabled: bool = False
     scheduler_transport: str = "off"
     post_reviews: bool = False
@@ -303,6 +304,7 @@ class AgentConfig:
             max_batches=int(g("MAX_BATCHES", rev_y.get("max_batches"), 1)),
             diff_limit=int(g("DIFF_LIMIT", rev_y.get("diff_limit"), 12_000)),
             repo_context=parse_bool(g("REPO_CONTEXT", rev_y.get("repo_context"), False), key="REPO_CONTEXT"),
+            pr_comments=parse_bool(g("PR_COMMENTS", rev_y.get("pr_comments"), False), key="PR_COMMENTS"),
             watch_enabled=parse_bool(g("WATCH_ENABLED", rev_y.get("watch_enabled"), False), key="WATCH_ENABLED"),
             scheduler_transport=str(g("SCHEDULER_TRANSPORT", data.get("scheduler_transport"), "off")).lower(),
             post_reviews=parse_bool(g("POST_REVIEWS", rev_y.get("post_reviews"), False), key="POST_REVIEWS"),

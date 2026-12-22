@@ -106,6 +106,8 @@ def follow_up(
     used_ids: set[str],
     diff: str,
     head_sha: str,
+    *,
+    same_commit: bool = False,
 ) -> FollowUp:
     patches = parse_patches(diff)
     claims: dict[str, PriorStatus] = {}
@@ -124,6 +126,8 @@ def follow_up(
     for prior in priors:
         claim = claims.get(prior["id"])
         state = claim.status if claim else "kept"
+        if same_commit and state == "resolved":
+            state = "kept"  # nothing changed since the last review
         reason = claim.reason[:300] if claim else ""
         path, line = _locate(patches, prior)
         if prior["severity"] == "blocker" and path not in patches:
