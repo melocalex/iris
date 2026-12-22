@@ -244,7 +244,7 @@ See [Repository context, follow-up and comments](docs/pull-request-reviews.md) f
 ## Limits
 
 - Iris works with GitHub only. It has no editor extension, but an editor with MCP support can use `iris-mcp`.
-- It does not remember team preferences. Write a [custom rule](config/preflight.example.yml) for the whole repository.
+- A team preference hides advice. For a rule that must always hold, write a [custom rule](config/preflight.example.yml).
 - A suggested change replaces one line. Iris does not resolve review threads.
 - It does not draw diagrams, write tests or connect to an issue tracker.
 - The tests prove the rules, not how many defects a model finds. Nobody has measured that for this version yet.
