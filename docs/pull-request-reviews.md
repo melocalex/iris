@@ -110,6 +110,7 @@ later commits of the PR for 30 days, also when the model uses other words. Iris 
 - Iris shows the advice again when another added line of the file has the same text, or when a `suggestion` becomes a
   `fix`.
 - The place of the comment selects the finding, not its text. Two findings on one line are ambiguous, so Iris hides none.
+  A finding that Iris already hides does not count.
 - The verdict does not change, and the review gives the number of hidden findings.
 - A dismissal that Iris refuses is stored too. When its author can ask for a review, it counts as a normal reply.
 - On other PRs, Iris hides only an exact repeat, for 30 days. For all later PRs of the repository, write a
@@ -156,7 +157,8 @@ Python then decides whether to hide it.
 - Python hides only advice. It never hides a blocker, a Stage 0 finding or a security, integrity, concurrency or
   cross-repository finding.
 - The verdict counts a hidden finding too. A preference never changes coverage and never closes an earlier blocker.
-- It applies to new advice. [Dismiss](#dismiss-advice) advice that is already on the PR.
+- It applies to new advice. [Dismiss](#dismiss-advice) advice that is already on the PR. When that advice changes on a
+  later commit, its new form stays visible too.
 - One repository has at most 30 active preferences, with at most 300 characters each. Each one costs input tokens in
   every review.
 - Only the `llm` layer and the engines that use its prompt receive the preferences.

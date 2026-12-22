@@ -192,6 +192,7 @@ def execute_pr_review(
         coverage_gaps=(*stage0["coverage_gaps"], *too_many),
         diff_truncated=stage0["diff_truncated"] and not batches,
         walkthrough=walkthrough,
+        preferences=team,
     )
     follow = followup.follow_up(
         validated, priors, mem.finding_ids(repo, pr_num), diff, head_sha, same_commit=review_round > 0
@@ -273,6 +274,7 @@ def execute_pr_review(
                 "line": f.line,
                 "claim": f.claim,
                 "digest": fingerprints.get(id(f)),
+                "hidden": id(f) not in shown,
                 # Only a finding with stored evidence is followed up. One that the operator hid is not, and
                 # neither is one that cites `path:line`: that text cannot show when the code changes.
                 "evidence": (

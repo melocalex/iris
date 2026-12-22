@@ -8,7 +8,7 @@ from contextlib import closing
 
 import pytest
 
-from agents.iris import preferences
+from agents.iris import feedback, preferences
 from agents.iris.watcher import execute_pr_review
 from core import db
 from core.memory import Memory
@@ -103,6 +103,41 @@ def test_a_hidden_finding_does_not_replace_a_visible_one_on_its_line(conn):
         conn, {**ADVICE, "preference": "P1"}, {**ADVICE, "severity": "suggestion", "claim": "The unit is wrong"}
     )
     assert len(posted) == 1 and "The unit is wrong" in posted[0]["body"] and out["hidden_advisories"] == 1
+
+
+@pytest.mark.parametrize(
+    "change", [dict(category="security"), dict(severity="blocker"), dict(preference="P9"), dict(preference="none")]
+)
+def test_a_name_that_hides_nothing_makes_no_second_comment(conn, change):
+    """Two layers report one problem, and only one of them names a preference."""
+    preferences.add(conn, "org/api", "no advice about docstrings", "lead")
+    named = {**ADVICE, "preference": "P1", **change}
+    plain = {key: value for key, value in named.items() if key != "preference"}
+    for sha, found in (("a", (plain, named)), ("b", (named, plain))):
+        with closing(db.connect(":memory:")) as fresh:
+            preferences.add(fresh, "org/api", "no advice about docstrings", "lead")
+            out, posted, _ = review(fresh, *found, sha=sha)
+            assert len(posted) == 1 and out["hidden_advisories"] == 0
+
+
+def test_a_preference_does_not_hide_the_new_form_of_advice_that_is_on_the_pr(conn):
+    review(conn, {**ADVICE, "id": "A1", "severity": "suggestion"})
+    preferences.add(conn, "org/api", "no advice about docstrings", "lead")
+    out, posted, _ = review(conn, {**ADVICE, "id": "A1", "preference": "P1"}, sha="b")
+    assert len(posted) == 1 and out["hidden_advisories"] == 0
+    assert "See A2." in out["markdown"] and "**A2 " in posted[0]["body"] + out["markdown"]
+    assert [f["id"] for f in Memory(conn).open_findings("org/api", 5)] == ["A2"]
+
+
+def test_a_hidden_finding_does_not_stop_a_dismissal_on_its_line(conn):
+    """The hidden finding has no comment on the PR, so a reply on that line has one meaning."""
+    preferences.add(conn, "org/api", "no advice about docstrings", "lead")
+    review(conn, {**ADVICE, "preference": "P1"}, {**ADVICE, "claim": "The unit is wrong"})
+    place = (5, "a" * 40, "a.sh", 1)
+    found = feedback.find_at(conn, "org/api", [place])
+    row = conn.execute("SELECT claim FROM review_findings WHERE id = ?", (found.get(place),)).fetchone()
+    assert row == ("The unit is wrong",)
+    assert conn.execute("SELECT COUNT(*) FROM review_findings WHERE line = 1").fetchone() == (2,)  # the record stays
 
 
 def test_a_finding_is_visible_again_after_its_preference_is_removed(conn):
@@ -207,10 +242,15 @@ def test_upgrade_from_version_3(tmp_path):
     path = tmp_path / "iris.db"
     with closing(db.connect(path)) as conn:
         Memory(conn).remember("lead", "kept")
-        conn.executescript("DROP TABLE review_preferences; UPDATE schema_meta SET value='3' WHERE key='version';")
+        Memory(conn).record_findings("org/api", 5, "a", [{"claim": "old"}])
+        conn.executescript(
+            "DROP TABLE review_preferences; ALTER TABLE review_findings DROP COLUMN hidden; "
+            "UPDATE schema_meta SET value='3' WHERE key='version';"
+        )
     with closing(sqlite3.connect(path)) as conn, pytest.raises(sqlite3.OperationalError):
         conn.execute("SELECT 1 FROM review_preferences")
     with closing(db.connect(path)) as conn:
         assert preferences.add(conn, "org/api", "x", "lead") == "P1"
         assert conn.execute("SELECT body FROM notes").fetchall() == [("kept",)]
+        assert conn.execute("SELECT claim, hidden FROM review_findings").fetchall() == [("old", 0)]
     assert len(list(tmp_path.glob("iris.db.bak-pre-migrate-*"))) == 1

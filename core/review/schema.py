@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Collection
 
 from .. import shield
 from .diff import parse_patches
@@ -173,6 +173,7 @@ def validate_review_dict(
     diff: str | None = None,
     coverage_gaps: tuple[str, ...] = (),
     walkthrough: bool = False,
+    preferences: Collection[str] = (),
 ) -> ReviewResult:
     """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
 
@@ -235,7 +236,13 @@ def validate_review_dict(
         if patches is not None:
             suggestion = _one_line_suggestion(suggestion, patches.get(path), path, line, evidence)
 
+        advisory = str(item.get("severity")).strip().lower() in ("fix", "suggestion") and cat not in (
+            "unproven", "security", "integrity", "concurrency", "cross-repo"
+        )
+        # A name that cannot hide this finding does not count, so the same problem does not appear twice.
         preference = str(item.get("preference") or "").strip()
+        if not advisory or preference not in preferences:
+            preference = ""
         dedup_key = (cat, path or "", line, bool(preference))
         kept = model_findings.get(dedup_key)
         if kept is not None and sev_rank[kept.severity] <= sev_rank[sev]:
@@ -254,8 +261,7 @@ def validate_review_dict(
                 path=path,
                 line=line,
                 code_suggestion=suggestion,
-                model_advisory=(str(item.get("severity")).strip().lower() in ("fix", "suggestion")
-                                and cat not in ("unproven", "security", "integrity", "concurrency", "cross-repo")),
+                model_advisory=advisory,
                 analysis_limit=str(item.get("analysis_limit") or "").strip(),
                 preference=preference,
             )
