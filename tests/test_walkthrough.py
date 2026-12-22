@@ -125,6 +125,63 @@ def test_a_bare_before_merge_text_still_counts():
     assert merged["before_merge"] == ["Run the job"]
 
 
+@pytest.mark.parametrize("layered", [True, False])
+@pytest.mark.parametrize(
+    "field,value,verdict",
+    [
+        ("before_merge", "Run the job", "nonblocking"), ("before_merge", 7, "nonblocking"),
+        ("capabilities", 7, "clean"), ("unmapped", True, "clean"), ("prior_findings", 7, "clean"),
+        ("coverage_notes", "b.sh was not read", "inconclusive"),
+        # Iris must never drop a finding and then say `clean`.
+        ("findings", {"severity": "fix", "category": "input", "claim": "Broken", "evidence": "x"}, "nonblocking"),
+        ("findings", "SQL injection in a.sh", "inconclusive"), ("findings", 7, "inconclusive"),
+        ("findings", ["SQL injection in a.sh"], "inconclusive"),
+    ],
+)
+def test_one_bare_value_for_a_list(layered, field, value, verdict):
+    answer = {"coverage": "complete", "findings": [], field: value}
+    engine = FnEngine(lambda *_: answer, name="llm")
+    options = {"review_fn": engine.fn}
+    if layered:
+        options = {"engines": {"llm": engine}, "layers_config": ReviewLayersConfig()}
+    with closing(db.connect(":memory:")) as conn:
+        out = execute_pr_review(
+            mem=Memory(conn), repo="org/api", pr={"number": 1, "head": {"sha": "a" * 40}}, diff=DIFF, checks=[],
+            reviewer_prompt="", **options,
+        )
+    assert out["verdict"] == verdict
+    assert not isinstance(value, str) or field == "findings" or value in out["markdown"]
+
+
+def test_an_unreadable_finding_of_one_layer_counts():
+    merged = layers._merge([{"coverage": "complete", "findings": "SQL injection"}, {"coverage": "complete"}])
+    assert validate_review_dict(merged).verdict == "inconclusive"
+
+
+def test_personal_data_at_the_cut_is_masked():
+    for start in range(180, 201):
+        text = render(entry(change="x" * start + " me@example.org"))
+        assert "me@" not in text
+
+
+def test_only_the_llm_layer_writes_the_walkthrough():
+    ran = []
+
+    def engine(name, change):
+        answer = {"coverage": "complete", "walkthrough": [entry(change=change)]}
+        return FnEngine(lambda *_: ran.append(name) or answer, name=name)
+
+    config = ReviewLayersConfig(layers=("stage0", "llm", "deep"), deep_engines=("claude_cli",), deep_when="always")
+    with closing(db.connect(":memory:")) as conn:
+        out = execute_pr_review(
+            mem=Memory(conn), repo="org/api", pr={"number": 1, "head": {"sha": "a" * 40}}, diff=DIFF, checks=[],
+            reviewer_prompt="", layers_config=config, walkthrough=True,
+            engines={"llm": engine("llm", "Adds a key"), "claude_cli": engine("claude_cli", "Says it again")},
+        )
+    assert ran == ["llm", "claude_cli"]
+    assert "Adds a key" in out["markdown"] and "Says it again" not in out["markdown"]
+
+
 def test_configuration(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(runtime, "run_watch_sweep", lambda *a, **k: seen.update(k) or [])

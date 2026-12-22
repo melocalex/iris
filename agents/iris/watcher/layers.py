@@ -16,6 +16,7 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 from core import secrets
+from core.review.schema import as_list
 from core.review_config import ReviewLayersConfig
 
 from ..review_engines import ReviewContext, ReviewEngine
@@ -105,7 +106,8 @@ def run_layers(
             continue
         engine_notes.extend(f"{layer}: {f}" for f in failures)
 
-    merged = _merge([out for _, _, out in outputs])
+    # Every engine gets the same prompt. Only the `llm` layer writes the walkthrough, or files appear twice.
+    merged = _merge([out if layer == "llm" else {**out, "walkthrough": []} for layer, _, out in outputs])
     # Most severe first, whatever the layer order: a `fix` from an earlier layer must never shadow a
     # `blocker` a later layer found on the same line (the validator also keeps the more severe one).
     merged["findings"] = sorted(merged["findings"], key=_severity_rank)
@@ -120,15 +122,17 @@ def run_layers(
     return merged
 
 
-def _severity_rank(finding: dict[str, Any]) -> int:
+def _severity_rank(finding: Any) -> int:
+    if not isinstance(finding, dict):
+        return 9
     return _SEV_RANK.get(str(finding.get("severity") or "fix").strip().lower(), 9)
 
 
 def _merge(results: list[dict[str, Any]]) -> dict[str, Any]:
     if len(results) == 1:
         single = dict(results[0])
-        single["findings"] = list(single.get("findings") or [])
-        single["coverage_notes"] = list(single.get("coverage_notes") or [])
+        single["findings"] = as_list(single.get("findings"))
+        single["coverage_notes"] = as_list(single.get("coverage_notes"))
         return single
     merged: dict[str, Any] = {
         "coverage": "complete",
@@ -142,18 +146,18 @@ def _merge(results: list[dict[str, Any]]) -> dict[str, Any]:
     for idx, res in enumerate(results, start=1):
         if str(res.get("coverage") or "partial").strip().lower() != "complete":
             merged["coverage"] = "partial"
-        merged["coverage_notes"].extend(res.get("coverage_notes") or [])
-        for j, finding in enumerate(res.get("findings") or [], start=1):
+        merged["coverage_notes"].extend(as_list(res.get("coverage_notes")))
+        for j, finding in enumerate(as_list(res.get("findings")), start=1):
             if isinstance(finding, dict):
-                merged["findings"].append({**finding, "id": f"L{idx}.{finding.get('id') or j}"})
+                finding = {**finding, "id": f"L{idx}.{finding.get('id') or j}"}
+            merged["findings"].append(finding)  # the validator reports one that it cannot read
         for key in ("summary", "good"):  # the deepest layer (last) wins
             if str(res.get(key) or "").strip():
                 merged[key] = res[key]
         if not merged["question"] and str(res.get("question") or "").strip():
             merged["question"] = res["question"]
         for key in _LIST_KEYS:
-            value = res.get(key) or []
-            for item in value if isinstance(value, list) else [value]:  # a model can return one bare value
+            for item in as_list(res.get(key)):
                 if item not in merged[key]:
                     merged[key].append(item)
     return merged
