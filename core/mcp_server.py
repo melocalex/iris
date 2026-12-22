@@ -39,10 +39,16 @@ class _CommitFiles:
         if repo is None:
             raise ValueError("the repository is not in IRIS_MCP_REPOS")
         repo_reader.check_sha(self.sha)  # before the token: a wrong value must not start a call to GitHub
-        app_id = secrets.get_secret("GITHUB_APP_ID", environ=self.env)
-        permissions = {"metadata": "read", "contents": "read"}
-        token = github_app.GitHubApp(app_id, permissions=permissions).token() if app_id else ""
-        cache = Path(self.env.get("IRIS_CLONES_DIR") or "store/clones") / "_context" / f"{repo}.git"
+        token = ""
+        if app_id := secrets.get_secret("GITHUB_APP_ID", environ=self.env):
+            token = github_app.GitHubApp(
+                app_id,
+                secrets.get_secret("GITHUB_APP_INSTALLATION_ID", required=True, environ=self.env),
+                secrets.get_secret("GITHUB_APP_PRIVATE_KEY_PATH", required=True, environ=self.env),
+                permissions={"metadata": "read", "contents": "read"},
+            ).token()
+        # Not the folder of the watcher: `clone_lock` works inside one process only.
+        cache = Path(self.env.get("IRIS_CLONES_DIR") or "store/clones") / "_mcp" / f"{repo}.git"
         return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", self.sha, token=token)
 
     def __call__(self, path: str) -> str:

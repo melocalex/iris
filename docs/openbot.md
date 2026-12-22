@@ -36,7 +36,7 @@ Set these variables in the `env` of the MCP server:
 | Variable | Value |
 | --- | --- |
 | `IRIS_MCP_REPOS` | The repositories that Iris can read, for example `your-org/api,your-org/web`. Empty means none. |
-| `IRIS_CLONES_DIR` | The folder of the cache. The default is `store/clones`. |
+| `IRIS_CLONES_DIR` | The folder of the cache. The default is `store/clones`. The MCP server uses only the folder `_mcp` in it, so the watcher can use the same value. |
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` | Needed for a private repository. Iris asks GitHub for a token that can only read files. |
 
 - The server needs `git` and access to `github.com`. A public repository needs no credential.

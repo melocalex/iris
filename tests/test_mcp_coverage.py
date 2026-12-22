@@ -133,18 +133,28 @@ def test_windows_files(pull, data):
 
 def test_the_operator_names_the_repository_and_the_credential(pull, monkeypatch):
     class App:
-        def __init__(self, app_id, *, permissions):
-            assert app_id == "7" and permissions == {"metadata": "read", "contents": "read"}
+        def __init__(self, app_id, installation_id, pem_path, *, permissions):
+            assert (app_id, installation_id, pem_path) == ("7", "8", "app.pem")
+            assert permissions == {"metadata": "read", "contents": "read"}
 
         def token(self):
             return "placeholder-value"
 
     monkeypatch.setattr(github_app, "GitHubApp", App)
+    monkeypatch.setenv("GITHUB_APP_INSTALLATION_ID", "the installation of another process")
     pull.call(repo="ORG/Api", env={**pull.env, "IRIS_CLONES_DIR": "cache"})
-    assert pull.opened == [(Path("cache/_context/org/api.git"), "https://github.com/org/api.git", "")]
-    out = pull.call(env={**pull.env, "GITHUB_APP_ID": "7"})
-    assert pull.opened[-1] == (Path("store/clones/_context/org/api.git"), "https://github.com/org/api.git", "placeholder-value")
+    assert pull.opened == [(Path("cache/_mcp/org/api.git"), "https://github.com/org/api.git", "")]
+    app = {"GITHUB_APP_ID": "7", "GITHUB_APP_INSTALLATION_ID": "8", "GITHUB_APP_PRIVATE_KEY_PATH": "app.pem"}
+    out = pull.call(env={**pull.env, **app})
+    assert pull.opened[-1] == (Path("store/clones/_mcp/org/api.git"), "https://github.com/org/api.git", "placeholder-value")
     assert out["verdict"] == "clean" and "placeholder-value" not in str(out)
+
+
+def test_an_app_without_its_other_variables_is_a_gap(pull, monkeypatch):
+    monkeypatch.setenv("GITHUB_APP_INSTALLATION_ID", "8")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PATH", "app.pem")
+    out = pull.call(env={**pull.env, "GITHUB_APP_ID": "7"})
+    assert out["verdict"] == "inconclusive" and pull.opened == []
 
 
 def test_a_wrong_commit_asks_github_for_no_token(pull, monkeypatch):
