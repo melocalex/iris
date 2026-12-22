@@ -184,36 +184,48 @@ class Memory:
         row = self.conn.execute("SELECT value FROM runtime_state WHERE key = ?", (key,)).fetchone()
         return row[0] if row else default
 
-    def record_findings(self, repo: str, pr_number: int, head_sha: str, findings: list[dict[str, Any]]) -> None:
+    def record_findings(
+        self,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        findings: list[dict[str, Any]],
+        *,
+        closed: dict[int, str] | None = None,
+    ) -> None:
+        """Store new findings and close earlier ones (row id -> status) in one transaction."""
         now = _utc_now()
         with self.conn:
             for i, f in enumerate(findings):
                 cur = self.conn.execute(
-                    "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
+                    "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status, evidence) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
                     (now, repo, pr_number, head_sha, f.get("id", f"F{i + 1}"), f.get("severity", "fix"),
-                     f.get("category", "pattern"), f.get("path"), f.get("line"), str(f.get("claim", ""))[:500]),
+                     f.get("category", "pattern"), f.get("path"), f.get("line"), str(f.get("claim", ""))[:500],
+                     f.get("evidence")),
                 )
                 if f.get("digest"):
                     self.conn.execute("INSERT INTO finding_feedback(finding_id,digest) VALUES (?,?)",
                                       (cur.lastrowid,f["digest"]))
+            self.conn.executemany(
+                "UPDATE review_findings SET status = ? WHERE id = ? AND status = 'open'",
+                [(status, row_id) for row_id, status in (closed or {}).items()],
+            )
 
-    def prior_findings(self, repo: str, pr_number: int, *, limit: int = 50) -> list[dict[str, Any]]:
+    def open_findings(self, repo: str, pr_number: int, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Open model findings of one PR, blockers first. Stage 0 finds its own again on every commit."""
         rows = self.conn.execute(
-            "SELECT finding_key, head_sha, severity, category, path, line, claim, status "
-            "FROM review_findings WHERE repo = ? AND pr_number = ? ORDER BY id DESC LIMIT ?",
+            "SELECT id, finding_key, severity, category, path, line, claim, evidence FROM review_findings "
+            "WHERE repo = ? AND pr_number = ? AND status = 'open' AND evidence IS NOT NULL "
+            "ORDER BY severity = 'blocker' DESC, id DESC LIMIT ?",
             (repo, pr_number, limit),
         ).fetchall()
-        return [
-            {
-                "id": r[0],
-                "head_sha": r[1],
-                "severity": r[2],
-                "category": r[3],
-                "path": r[4],
-                "line": r[5],
-                "claim": r[6],
-                "status": r[7],
-            }
-            for r in rows
-        ]
+        keys = ("row_id", "id", "severity", "category", "path", "line", "claim", "evidence")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def finding_ids(self, repo: str, pr_number: int, *, limit: int = 1000) -> set[str]:
+        rows = self.conn.execute(
+            "SELECT finding_key FROM review_findings WHERE repo = ? AND pr_number = ? ORDER BY id DESC LIMIT ?",
+            (repo, pr_number, limit),
+        )
+        return {row[0] for row in rows}

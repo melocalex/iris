@@ -115,6 +115,8 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 continue
             metrics.inc(f"iris_reviews_{result['verdict']}_total")
             metrics.inc("iris_stage0_alerts_total", result["stage0_alerts"])
+            for state in result.get("prior_states", ()):
+                metrics.inc(f"iris_prior_findings_{state}_total")
             if result.get("hidden_advisories"):
                 metrics.inc("iris_advisories_hidden_total", result["hidden_advisories"])
             if result.get("native_batches"):
