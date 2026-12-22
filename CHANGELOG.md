@@ -13,6 +13,7 @@
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
 - Python: the missing-timeout rule no longer fires on a local variable with the name `requests` or `httpx`.
+- Comments: a long comment with many spaces no longer blocks the watcher while it reads the release command.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
 - Python Stage 0 analyzer (`agents/iris/analyzers/python_analyzer.py` and `incremental.py`): partial/indented diff hunks no longer fail open with `[]`. Parses via direct AST, `textwrap.dedent`, `if True:` wrapper, and normalized wrapper while keeping `tree=` and `end_line`; unparseable chunks always record `coverage_gaps` and run a comment/string/docstring-aware fallback scanner (`tokenize` + stateful fallback, bounded `while True:` excluded and downgraded to `fix`). Added evals `py-unparseable-hunk-verify-false` and `clean-py-docstring-and-bounded-while`.

@@ -6,7 +6,7 @@ import re
 STATUS_CONTEXT = "iris/review"
 
 _RELEASE_CMD_RE = re.compile(
-    r"^\s*@([A-Za-z0-9_\-\[\]]+)\s+release\s+([0-9a-fA-F]{7,40})\s*:\s*(.+?)\s*$",
+    r"^\s*@([A-Za-z0-9_\-\[\]]+)\s+release\s+([0-9a-fA-F]{7,40})\s*:(.*)$",
     re.S,
 )
 
