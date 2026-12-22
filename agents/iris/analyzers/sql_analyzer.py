@@ -322,7 +322,15 @@ _DIALECT_RULES = {
 
 
 def analyze_sql_migration(path: str, sql: str, dialect: str | None = None) -> list[dict[str, str]]:
-    """Inspect complete SQL statements for rolling-deploy and lock hazards in the resolved dialect."""
+    """Inspect complete SQL statements for rolling-deploy and lock hazards in the resolved dialect.
+
+    PostgreSQL ends a `--` comment at a lone CR. SQLite does not. The dialect can be a guess, so SQL with
+    a lone CR is read both ways and the findings are joined.
+    """
+    sql = sql.replace("\r\n", "\n")
+    if "\r" in sql:
+        ends_line, inside_line = (analyze_sql_migration(path, sql.replace("\r", c), dialect) for c in "\n ")
+        return ends_line + [f for f in inside_line if f not in ends_line]
     d = normalize_dialect(dialect) or detect_dialect(path, sql) or DEFAULT_DIALECT
     label = DISPLAY[d]
     findings: list[dict[str, str]] = []

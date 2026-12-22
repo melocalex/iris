@@ -190,16 +190,16 @@ def analyze_prisma_diff(path: str, diff_block: str) -> list[dict[str, str]]:
     """Same check on a unified-diff block, using context lines to know which block a field is in.
 
     State resets at every hunk: a field is only "inside a new model" when that model's header line
-    was itself added in the same hunk.
+    was itself added in the same hunk. Prisma also ends a line at a lone CR; each part keeps the diff prefix.
     """
     lines: list[tuple[bool, str] | None] = []
-    for raw in diff_block.splitlines():
+    for raw in diff_block.split("\n"):
         if raw.startswith("@@"):
             lines.append(None)  # hunk boundary
         elif raw.startswith("+") and not raw.startswith("+++"):
-            lines.append((True, raw[1:]))
+            lines.extend((True, part) for part in raw[1:].split("\r"))
         elif raw.startswith(" "):
-            lines.append((False, raw[1:]))
+            lines.extend((False, part) for part in raw[1:].split("\r"))
     return _prisma_scan(path, lines)
 
 
