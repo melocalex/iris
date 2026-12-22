@@ -12,6 +12,7 @@ from core import engine, review, shield
 from core.memory import Memory
 from core.repo_reader import RepoReader
 
+from core.review.schema import NOTES_PROMPT
 from core.review_config import LinterConfig, ReviewLayersConfig
 
 from .. import approval, audit, feedback, preferences, preflight, status
@@ -126,7 +127,8 @@ def execute_pr_review(
             "For each finding, set id, severity (blocker | fix | suggestion), category, claim, mechanism, scenario, fix, "
             "path, RIGHT-side line, and evidence: the exact added source line (without +). "
             "When a replacement of exactly that one line fixes the problem, put the replacement in code_suggestion. "
-            "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
+            + NOTES_PROMPT
+            + "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, review_notes, summary, findings, "
             "question, before_merge, good, capabilities, unmapped" + (", prior_findings" if prior_block else "")
             + (WALKTHROUGH_PROMPT if walkthrough else ".")
         )

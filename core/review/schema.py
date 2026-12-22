@@ -22,6 +22,12 @@ CATEGORIES = (
 )
 MAX_WALKTHROUGH = 30
 MAX_WALKTHROUGH_CHARS = 200
+MAX_REVIEW_NOTES = 5
+MAX_REVIEW_NOTE_CHARS = 300
+NOTES_PROMPT = (
+    "In coverage_notes, list only what the review needs and you did not read. Put any other remark about your work "
+    "in review_notes, for example that you did not run the code. "
+)
 VERDICTS = ("blocker", "nonblocking", "clean", "inconclusive")
 
 
@@ -67,6 +73,7 @@ class ReviewResult:
     capabilities: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
     walkthrough: list[tuple[list[str], str]] = field(default_factory=list)  # files and what changed there
+    review_notes: list[str] = field(default_factory=list)  # remarks of the model for display, never a coverage gap
     verdict: str = "inconclusive"
 
     def __post_init__(self) -> None:
@@ -115,6 +122,12 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
 def as_list(value: Any) -> list[Any]:
     """The items of a list field. A model can return one bare value for it."""
     return list(value) if isinstance(value, (list, tuple)) else [value] if value else []
+
+
+def _review_notes(raw: Any) -> list[str]:
+    """Remarks such as "did not run the code". Python never moves a coverage note here, whatever its text says."""
+    notes = [shield.mask_pii(str(x).strip()) for x in as_list(raw) if str(x).strip()]
+    return [note[:MAX_REVIEW_NOTE_CHARS] for note in notes[:MAX_REVIEW_NOTES]]
 
 
 def _walkthrough(raw: Any, touched_files: set[str]) -> list[tuple[list[str], str]]:
@@ -294,5 +307,6 @@ def validate_review_dict(
         good=str(raw.get("good") or "").strip(),
         capabilities=[str(x).strip() for x in as_list(raw.get("capabilities")) if str(x).strip()],
         unmapped=[str(x).strip() for x in as_list(raw.get("unmapped")) if str(x).strip()],
+        review_notes=_review_notes(raw.get("review_notes")),
         walkthrough=_walkthrough(raw.get("walkthrough"), touched_files or set()) if walkthrough else [],
     )

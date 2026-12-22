@@ -128,6 +128,12 @@ Each rule is an order. The _Why_ line gives the cause.
   _Why:_ the PR author can write text that asks the model to close it. (`agents/iris/watcher/followup.py`)
 - Code sets the repository and commit of the review tools. A path from the model is only a key in the file list.
   _Why:_ the App token can read other private repositories. (`agents/iris/repo_context.py`, `core/repo_reader.py`)
+- Over MCP, a model writes `repo` and `head_sha`. The server reads only a repository in `IRIS_MCP_REPOS`, only for
+  Stage 0, and never returns the text of a file.
+  _Why:_ an injected PR can choose the tool arguments. (`core/mcp_server.py`)
+- An entry in `coverage_notes` always makes coverage `partial`. Python never reads its text to decide. A remark goes
+  in `review_notes`, which never changes coverage.
+  _Why:_ a rule that sorts notes by their words can hide a file that nobody read. (`core/review/schema.py`)
 - A comment starts a review, a dismissal or a release only through login, association, account type and time from GitHub.
   _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
 - A linter never reads settings from the PR, and a linter that did not finish is a coverage gap.

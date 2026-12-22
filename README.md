@@ -187,7 +187,7 @@ Copy [the example rules](config/preflight.example.yml) to `config/preflight.yml`
 
 ### Use Iris over MCP
 
-Launch `iris-mcp` as a stdio server from your MCP client. Use `preflight_pr` to inspect a diff and `validate_review` to check a proposed review. Pass the original diff, PR body and checks to the validator so Iris can recompute the deterministic findings. Without those inputs, it relies on the caller for preflight results. The MCP tools do not run the optional linters.
+Launch `iris-mcp` as a stdio server from your MCP client. Use `preflight_pr` to inspect a diff and `validate_review` to check a proposed review. Pass the original diff, PR body and checks to the validator so Iris can recompute the deterministic findings. Also pass `repo` and `head_sha`, and list the repository in `IRIS_MCP_REPOS`, so Iris can [read the changed files](docs/openbot.md#let-iris-read-the-changed-files). Without those inputs, it relies on the caller for preflight results. The MCP tools do not run the optional linters.
 
 ## GitHub
 

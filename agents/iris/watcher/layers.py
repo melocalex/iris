@@ -23,7 +23,7 @@ from ..review_engines import ReviewContext, ReviewEngine
 from . import followup
 
 LAYER_ORDER = ("ocr", "llm", "deep")
-_LIST_KEYS = ("before_merge", "capabilities", "unmapped", "prior_findings", "walkthrough")
+_LIST_KEYS = ("before_merge", "capabilities", "unmapped", "prior_findings", "walkthrough", "review_notes")
 
 
 @dataclass(frozen=True)
