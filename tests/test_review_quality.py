@@ -143,6 +143,15 @@ def test_a_failed_review_is_not_a_miss():
     assert "| Hidden defects found | none | none |" in table
 
 
+def test_a_crash_of_the_pipeline_is_a_failed_review(monkeypatch):
+    def crash(**_):
+        raise TypeError("'bool' object is not iterable")
+
+    monkeypatch.setattr(quality, "execute_pr_review", crash)
+    record, _ = review(answer())
+    assert record["failed"] and record["error"].startswith("TypeError") and not record["stopped"]
+
+
 def test_spend_limit_stops_before_the_call():
     record, adapter = review(answer(), max_usd=0.01)
     assert record["stopped"] and adapter.calls == 0 and record["cost_usd"] == 0

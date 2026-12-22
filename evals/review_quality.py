@@ -160,6 +160,7 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
     before, start = meter.spent, time.monotonic()
     engine = Engine(meter, max_steps=max_steps)
     record: dict[str, Any] = {"case": case.id, "kind": case.kind, "arm": arm, "stopped": False}
+    out: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as tmp, closing(db.connect(":memory:")) as conn:
         source = Path(tmp) / "source"
         source.mkdir()
@@ -183,7 +184,8 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
             )
         except SpendLimit:
             record["stopped"] = True
-            out = {}
+        except Exception as exc:  # a crash of the pipeline is a result too, and the calls before it cost money
+            engine.error = secrets.redact(f"{type(exc).__name__}: {exc}")[:300]
         rows = conn.execute(
             "SELECT severity, category, path, line, claim FROM review_findings ORDER BY id LIMIT 200"
         ).fetchall()
@@ -202,7 +204,7 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
     return {
         **record,
         **score(case, anchors, findings),
-        "failed": engine.raw is None,
+        "failed": engine.raw is None or not out,
         "error": engine.error,
         "outage": meter.outage,
         "verdict": out.get("verdict", ""),
