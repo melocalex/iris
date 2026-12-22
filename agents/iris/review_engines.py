@@ -19,6 +19,9 @@ from typing import Any, Callable, Protocol
 from core import claude_cli, secrets, shield
 from core.config import AgentConfig
 from core.llm_adapters import ModelAdapter
+from core.repo_reader import RepoReader
+
+from .repo_context import answer_with_repo
 
 _REVIEWER_RULES = Path(__file__).with_name("reviewer.md")
 
@@ -38,6 +41,7 @@ class ReviewContext:
     base_sha: str = ""
     fetch_ref: str = ""
     clone: Path | None = None
+    open_repo: Callable[[], RepoReader] | None = None  # set when `review.repo_context` is on
 
 
 class ReviewEngine(Protocol):
@@ -61,11 +65,19 @@ class LLMEngine:
 
     name = "llm"
 
-    def __init__(self, adapter: ModelAdapter, *, max_tokens: int = 4096) -> None:
+    def __init__(self, adapter: ModelAdapter, *, max_tokens: int = 4096, max_steps: int = 8) -> None:
         self.adapter = adapter
         self.max_tokens = max_tokens
+        self.max_steps = max_steps
 
     def review(self, ctx: ReviewContext) -> dict[str, Any]:
+        if ctx.open_repo is not None:
+            text, gaps = answer_with_repo(self.adapter, ctx, max_steps=self.max_steps)
+            result = extract_json_object(text)
+            if gaps:
+                # The validator never accepts complete coverage with a note.
+                result["coverage_notes"] = [*(result.get("coverage_notes") or []), *gaps]
+            return result
         resp = self.adapter.call(
             f"{ctx.reviewer_prompt}\n\n{shield.fence_rule(ctx.nonce)}",
             [{"role": "user", "content": ctx.prompt}],

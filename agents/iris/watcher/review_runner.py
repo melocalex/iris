@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from core import engine, review, shield
 from core.memory import Memory
+from core.repo_reader import RepoReader
 
 from core.review_config import ReviewLayersConfig
 
@@ -43,6 +44,7 @@ def execute_pr_review(
     max_batches: int = 1,
     diff_limit: int = 12_000,
     load_source: Callable[[str, str, str], str] | None = None,
+    open_repo: Callable[[str, str], RepoReader] | None = None,
 ) -> dict[str, Any]:
     """Run one complete deterministic PR review pipeline with its own SQLite connection."""
     pr_num = int(pr["number"])
@@ -117,6 +119,7 @@ def execute_pr_review(
             base_sha=str((pr.get("base") or {}).get("sha") or ""),
             fetch_ref=f"pull/{pr_num}/head",
             clone=clone,
+            open_repo=(lambda: open_repo(repo, head_sha)) if open_repo else None,
         )
 
     ctx = context(stage0["prioritized_diff"])

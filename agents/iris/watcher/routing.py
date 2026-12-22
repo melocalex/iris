@@ -33,8 +33,9 @@ def risk_class(stage0, reasons):
 class RoutedEngine:
     name = "llm"
 
-    def __init__(self, primary, path, metrics, daily_limit, economy=None):
+    def __init__(self, primary, path, metrics, daily_limit, economy=None, max_steps=8):
         self.primary = primary
+        self.max_steps = max_steps
         self.candidates = list(primary.adapters) if isinstance(primary, FallbackAdapter) else [primary]
         if economy is not None:
             self.candidates.append(economy)
@@ -61,7 +62,7 @@ class RoutedEngine:
                     selected = FallbackAdapter([best] + [a for a in normal if a is not best])
                     self.metrics.inc("iris_route_economy_total")
         adapter = MeteredAdapter(selected, self.path, self.metrics, self.limit, lock=self.lock)
-        return LLMEngine(adapter).review(ctx)
+        return LLMEngine(adapter, max_steps=self.max_steps).review(ctx)
 
 
 def configured_router(cfg, adapter, path, metrics):
@@ -69,4 +70,4 @@ def configured_router(cfg, adapter, path, metrics):
     if cfg.economy_model:
         settings = replace(cfg.llm.active_providers[0], model=cfg.economy_model)
         economy = build_adapter(replace(cfg, llm=replace(cfg.llm, providers=(settings,))))
-    return RoutedEngine(adapter, path, metrics, cfg.budget.day_usd, economy)
+    return RoutedEngine(adapter, path, metrics, cfg.budget.day_usd, economy, cfg.llm.max_tool_steps)

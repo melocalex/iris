@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import time
 
-from core import db, scheduler, secrets
+from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
 from .review_engines import LLMEngine, build_engines
@@ -21,6 +21,10 @@ def validate_runtime(cfg):
         raise ValueError("review.max_batches must be positive")
     if cfg.diff_limit <= 0:
         raise ValueError("review.diff_limit must be positive")
+    if cfg.repo_context and not cfg.clones_dir:
+        raise ValueError("review.repo_context requires clones_dir")
+    if cfg.repo_context and cfg.llm.max_tool_steps < 2:
+        raise ValueError("review.repo_context requires llm.max_tool_steps of 2 or more")
     if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
@@ -65,6 +69,10 @@ def watch_once(cfg, path, github, engines, metrics, rules):
     def status(repo, sha, context, state, description):
         github.set_commit_status(repo, sha, context=context, state=state, description=description)
 
+    def open_repo(repo, sha):
+        cache = Path(cfg.clones_dir) / "_context" / f"{repo}.git"
+        return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", sha, token=github.token())
+
     prompt = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
     failures = []
     for repo in dict.fromkeys(cfg.watched_repos):
@@ -82,6 +90,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 get_checks=github.get_checks,
                 verify_head=verify,
                 load_source=github.get_source,
+                open_repo=open_repo if cfg.repo_context else None,
                 reviewer_prompt=prompt,
                 layers_config=cfg.review_layers,
                 engines=engines,
@@ -133,5 +142,6 @@ def configure_tasks(sup, cfg, path, adapter, rules):
             if cfg.cost_routing:
                 engines["llm"] = configured_router(cfg, adapter, path, sup.metrics)
             else:
-                engines["llm"] = LLMEngine(MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd))
+                metered = MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd)
+                engines["llm"] = LLMEngine(metered, max_steps=cfg.llm.max_tool_steps)
         sup.add_periodic("watcher", 120, lambda: watch_once(cfg, path, github, engines, sup.metrics, rules))
