@@ -55,9 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     rules = args.config.with_name("preflight.yml")
     validate_rules(rules)
     if args.preflight:
+        from .analyzers.linters import check_linters
         from .preflight import analyze_pr
 
         from core.clones import read_object_file
+        check_linters(cfg.linters)
         loader = None
         if args.source_repo or args.head:
             if not args.source_repo or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?",args.head or ""):
