@@ -31,6 +31,9 @@
 - Comments: a long comment with many spaces no longer blocks the watcher while it reads the release command.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
+- Python Stage 0 on a piece of a file (no full source): code after the end of a docstring no longer looks like text. Before, an added `verify=False` below the end of a docstring gave no blocker. When Python can read the piece in two ways, Iris reports the coverage gap "Python string unclear". Code in an f-string stays visible to the scanner.
+- Python Stage 0 fallback scanner: a docstring line such as `Never pass verify=False here` is no longer a blocker. A line with two names in a row cannot be Python.
+- Python Stage 0 fallback scanner: only the body of a `while True:` loop can end it. Before, a `return` or a `break` anywhere in the piece hid the loop. **Behavior change:** the finding is a blocker when the piece shows the whole body, and a `fix` when it does not.
 - Python Stage 0 fallback scanner: it now reports every matching line, not only the first line per rule. An unchanged `verify=False` line no longer hides an added one.
 - Python Stage 0: source that makes `ast.parse` or `tokenize` raise `RecursionError`, `MemoryError`, `ValueError` or `SystemError` no longer stops `analyze_pr`. It becomes a coverage gap, and the fallback scanner still runs.
 - Python Stage 0 line numbers: a lone CR, a form feed or a Unicode line separator no longer moves a finding to another diff line. Before, `python_changes` could drop an added blocker, with no coverage gap for a lone CR. `--preflight` now keeps a lone CR in the diff file.

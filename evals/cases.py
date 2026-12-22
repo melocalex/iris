@@ -435,6 +435,38 @@ EVAL_CASES: tuple[EvalCase, ...] = (
         ),
     ),
     EvalCase(
+        id="py-tls-after-docstring-end",
+        stack="python/requests",
+        lens="security",
+        expected_verdict="blocker",
+        expected_keywords=("verify=False",),
+        diff=(
+            "diff --git a/app/client.py b/app/client.py\n"
+            "@@ -20,4 +20,5 @@ def fetch(url):\n"
+            "     The caller closes the response.\n"
+            "     \"\"\"\n"
+            "+    resp = requests.get(url, verify=False, timeout=5)\n"
+            "     return resp.text\n"
+            " \n"
+        ),
+    ),
+    EvalCase(
+        id="clean-py-docstring-end",
+        stack="python/requests",
+        lens="control",
+        expected_verdict="clean",
+        expected_keywords=(),
+        diff=(
+            "diff --git a/app/client.py b/app/client.py\n"
+            "@@ -20,4 +20,5 @@ def fetch(url):\n"
+            "+    Never pass verify=False here. Do not call eval(data).\n"
+            "     \"\"\"\n"
+            "     resp = requests.get(url, timeout=5)\n"
+            "     return resp.text\n"
+            " \n"
+        ),
+    ),
+    EvalCase(
         id="clean-py-docstring-and-bounded-while",
         stack="python/worker",
         lens="control",

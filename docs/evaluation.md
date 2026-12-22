@@ -11,7 +11,7 @@ python -m pytest
 python -m evals.runner
 ```
 
-The runner compares each case's highest alert severity and expected message fragments with the output of `analyze_pr`. It exits with a nonzero status on a mismatch. The 33 cases include 17 expected blockers, five advisory cases and eleven clean controls. A clean fixture means the preflight emitted no alerts. A full PR review has a separate coverage requirement.
+The runner compares each case's highest alert severity and expected message fragments with the output of `analyze_pr`. It exits with a nonzero status on a mismatch. The 35 cases include 18 expected blockers, five advisory cases and twelve clean controls. A clean fixture means the preflight emitted no alerts. A full PR review has a separate coverage requirement.
 
 ## Synthetic eval matrix
 
@@ -28,6 +28,8 @@ The runner compares each case's highest alert severity and expected message frag
 | `py-fastapi-tls-disabled` | Python / FastAPI | security | `blocker` | `verify=False` TLS bypass |
 | `py-unbounded-retry-loop` | Python / worker | scale | `blocker` | Unbounded `while True` loop |
 | `py-secret-in-logs` | Python / Django | security | `blocker` | Secret/PII passed to logger |
+| `py-tls-after-docstring-end` | Python / requests | security | `blocker` | `verify=False` below the end of a docstring |
+| `clean-py-docstring-end` | Python / requests | control | `clean` | Docstring text that names `verify=False` |
 | `react-svg-keydown-focus` | TypeScript / React | input | `nonblocking` | `onKeyDown` on focusable `<svg>` |
 | `ci-no-verify-and-red-check` | GitHub Actions | security | `blocker` | `--no-verify` + failing CI check |
 | `clean-py-helper` | Python / FastAPI | control | `clean` | No alert on a plain helper |
