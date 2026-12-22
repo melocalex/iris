@@ -49,6 +49,76 @@ The runner compares each case's highest alert severity and expected message frag
 | `prisma-required-field` | TypeScript / Prisma | rolling-migration | `blocker` | Required field without `@default` |
 | `liquibase-rename-column` | Java / Liquibase | rolling-migration | `blocker` | `renameColumn` |
 
+## Review quality with a live model
+
+`evals.review_quality` measures the native `llm` layer with `review.repo_context` off and on. It calls a real
+provider and costs money. CI does not run it, and `evals.runner` does not use it.
+
+**Status: quality is not measured.** No paid provider ran this measurement yet. Do not read the case list as a result.
+
+### Labelled cases
+
+The 20 cases are [synthetic pull requests](../evals/review_quality_cases.py). The command builds each one as a small
+Git repository.
+
+| Kind | Cases | Meaning |
+| --- | ---: | --- |
+| Hidden defect | 8 | Only a file outside the diff proves the defect. |
+| Clean twin | 8 | Same diff, title and description as a hidden defect. The other file is correct. |
+| Visible defect | 3 | The diff alone proves the defect. |
+| Clean look-alike | 1 | A correct version of a visible defect. |
+
+A reviewer that sees only the diff cannot tell a hidden defect from its clean twin. A difference between the two
+settings on these pairs therefore comes from the repository tools.
+
+### Score
+
+- **Found:** the finding is on a labelled line. For a hidden defect, it must also name the file that proves it.
+- **False blocker:** a model blocker on a clean case. Python validates each finding first, as in a normal review.
+- **Without an answer:** the layer gave no valid review. The table counts it separately, never as a missed defect.
+- **Not counted:** the provider was not available, or the command stopped at the spend limit.
+- **Range:** the numbers in parentheses are the lowest and the highest result of one run over all cases.
+
+### Run it
+
+Put the key in a secret store first. See [secrets](secrets.md). Take the four prices from the price list of the
+provider, in USD per million tokens: input, cache write, cache read and output.
+
+```sh
+python -m evals.review_quality --provider <name> --model <model> \
+  --price <input>,<write>,<read>,<output> --max-usd 5 --runs 5
+python -m evals.review_quality --summary store/review-quality.jsonl
+```
+
+The command stops before a call that could pass `--max-usd`. It writes one record for each review to `store/`, which
+Git ignores. The same command continues an interrupted measurement. It does not repeat reviews that count.
+
+### Check the tool loop of a provider
+
+This check costs little. The model reads files in the first step. The second step sends no tools, so the model must
+answer. Use a separate file, because one file holds one step limit.
+
+```sh
+python -m evals.review_quality --provider <name> --model <model> \
+  --price <input>,<write>,<read>,<output> --max-usd 0.5 \
+  --runs 1 --max-steps 2 --cases shipping-zone --out store/tool-loop.jsonl
+```
+
+| Provider | Model | Date | Result |
+| --- | --- | --- | --- |
+| Ollama | `llama3.2` (local) | 2026-12-22 | Passed. Two reviews used the tools. Each one gave valid JSON after the last step without tools. |
+| Anthropic, OpenAI, OpenRouter, Gemini | none | none | Not checked. No key was configured. |
+
+This table shows that the messages work. It says nothing about review quality.
+
+### Limits
+
+- The repositories have one to five files. A search in a real repository is harder and costs more.
+- The defects are typical but simple. The result does not predict the recall on your code.
+- A visible defect counts as found when a finding is on its line. A different complaint on that line also counts.
+- Runs of one case are not independent cases. Compare cases first, then runs.
+- With `repo_context` off, one answer has at most 4,096 output tokens. With it on, the limit is 8,192.
+
 ## Historical replay of the open-source reviewer
 
 In a local replay of 120 merge commits from four repositories, a stub reviewer received all changed hunks for 114 PRs. This used a limit of 96,000 diff characters per request and up to four requests per attempt. The stub received 142 requests in total. Three PRs exceeded the aggregate limit and three had an individual hunk that could not fit. Iris reported partial coverage for all six.
