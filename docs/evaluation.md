@@ -54,7 +54,7 @@ The runner compares each case's highest alert severity and expected message frag
 `evals.review_quality` measures the native `llm` layer with `review.repo_context` off and on. It calls a real
 provider and costs money. CI does not run it, and `evals.runner` does not use it.
 
-**Status: not measured.** No paid provider ran this measurement yet. Do not read the case list as a result.
+**Status: quality is not measured.** No paid provider ran this measurement yet. Do not read the case list as a result.
 
 ### Labelled cases
 
@@ -93,13 +93,29 @@ python -m evals.review_quality --summary store/review-quality.jsonl
 The command stops before a call that could pass `--max-usd`. It writes one record for each review to `store/`, which
 Git ignores. The same command continues an interrupted measurement. It does not repeat reviews that count.
 
-To check the tool loop of a provider at low cost, add `--runs 1 --max-steps 2 --cases shipping-zone`. The model
-reads files in the first step. The second step sends no tools, so the model must answer.
+### Check the tool loop of a provider
+
+This check costs little. The model reads files in the first step. The second step sends no tools, so the model must
+answer. Use a separate file, because one file holds one step limit.
+
+```sh
+python -m evals.review_quality --provider <name> --model <model> \
+  --price <input>,<write>,<read>,<output> --max-usd 0.5 \
+  --runs 1 --max-steps 2 --cases shipping-zone --out store/tool-loop.jsonl
+```
+
+| Provider | Model | Date | Result |
+| --- | --- | --- | --- |
+| Ollama | `llama3.2` (local) | 2026-12-22 | Passed. Two reviews used the tools. Each one gave valid JSON after the last step without tools. |
+| Anthropic, OpenAI, OpenRouter, Gemini | none | none | Not checked. No key was configured. |
+
+This table shows that the messages work. It says nothing about review quality.
 
 ### Limits
 
 - The repositories have one to five files. A search in a real repository is harder and costs more.
 - The defects are typical but simple. The result does not predict the recall on your code.
+- A visible defect counts as found when a finding is on its line. A different complaint on that line also counts.
 - Runs of one case are not independent cases. Compare cases first, then runs.
 - With `repo_context` off, one answer has at most 4,096 output tokens. With it on, the limit is 8,192.
 
