@@ -11,7 +11,7 @@ from typing import Any, Callable
 from core.review.diff import git_path, parse_patches
 from .analyzers import contracts, flow
 from .analyzers.incremental import python_changes
-from .analyzers.jvm import analyze_jvm
+from .analyzers.jvm import analyze_jvm, decode_unicode_escapes
 
 from core.config import load_yaml_file
 
@@ -181,7 +181,10 @@ def analyze_pr(
         added = "\n".join(patch.lines[n] for n in sorted(patch.added)) if patch.lines else _added_lines(block)
         # A lone CR ends a line in most languages, but not in the diff. Without this, a comment hides the code after it.
         # SQL and custom rules also read `raw`: in some languages the CR stays inside the line.
-        raw, added = added, added.replace("\r", "\n")
+        raw = added
+        if path.lower().endswith(".java"):
+            added = decode_unicode_escapes(added)
+        added = added.replace("\r", "\n")
         if not added.strip() and not (path.endswith(".py") and patch.removed_at and patch.lines):
             continue
 

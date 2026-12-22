@@ -140,3 +140,63 @@ def test_crlf_headers_keep_the_contract_checks(tmp_path, header: str) -> None:
     assert "Contract /id is missing" in _messages(expected)[0]
     crlf = analyze_pr(header.replace("\n", "\r\n"), repo="o/api", custom_rules_path=rules)
     assert (crlf["alerts"], crlf["coverage_gaps"]) == (expected["alerts"], expected["coverage_gaps"])
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("app/A.java", "// note \\u000a log.info(cvv);"),
+        ("app/A.java", "// note \\uuu000D log.info(cvv);"),
+        ("app/A.java", "// note \\\\\\u000a log.info(cvv);"),
+        ("app/A.java", "log.info(\\u0063vv);"),
+        ("app/A.java", "s = \"\\u005c\\u0022\"; log.info(cvv); t = \"\";"),
+        ("app/A.java", "q = '\\u0022'; log.info(cvv); s = \"\";"),
+        ("app/A.java", "q = '\"'; log.info(cvv); s = \"\";"),
+        ("app/A.kt", "q = '\\\"'; log.info(cvv); s = \"\""),
+    ],
+    ids=["lf", "cr", "odd-backslashes", "name", "string", "escaped-quote", "java-quote", "kotlin-quote"],
+)
+def test_jvm_escape_or_quote_does_not_hide_code(path: str, line: str) -> None:
+    assert any("masked before logging" in message for message in _messages(analyze_pr(_diff(path, f"+{line}"))))
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("app/A.java", "// note \\\\u000a log.info(cvv);"),
+        ("app/A.java", "// note \\u002a\\u002f log.info(cvv);"),
+        ("app/A.java", "s = \"// \\u005c\\u005c log.info(cvv)\";"),
+        ("app/A.kt", "// note \\u000a log.info(cvv)"),
+    ],
+    ids=["even-backslashes", "line-comment", "string", "kotlin"],
+)
+def test_jvm_text_that_the_compiler_does_not_run_is_clean(path: str, line: str) -> None:
+    assert _messages(analyze_pr(_diff(path, f"+{line}"))) == []
+
+
+def test_custom_rule_reads_a_java_escape_both_ways(tmp_path) -> None:
+    rules = tmp_path / "preflight.yml"
+    rules.write_text("rules:\n  - {id: a, pattern: evil, message: name}\n  - {id: b, pattern: u0065, message: escape}\n")
+    assert _messages(analyze_pr(_diff("app/A.java", "+\\u0065vil();"), custom_rules_path=rules)) == ["name", "escape"]
+
+
+@pytest.mark.parametrize(
+    ("line", "alerts", "gaps"),
+    [
+        ("log.info(a);", 1, []),
+        ("log.\\u0069nfo(a);", 1, []),
+        ("// note \\u000a log.info(a);", 0, ["app/A.java: semantic parse does not support an escaped line end"]),
+        ("// note \\u000d log.info(a);", 0, ["app/A.java: semantic parse does not support a lone CR"]),
+        ("char c = '\\u0000'; String s = \"\\ud83d\\ude00\"; log.info(a);", 1, []),
+    ],
+    ids=["control", "name", "lf", "cr", "usual-literals"],
+)
+def test_semantic_analysis_reads_java_escapes(tmp_path, line: str, alerts: int, gaps: list[str]) -> None:
+    pytest.importorskip("tree_sitter_kotlin")
+    rules = tmp_path / "preflight.yml"
+    rules.write_text("semantic: true")
+    rows = ["class A { void f() {", "var a = card.cvv;", line, "} }"]
+    diff = _diff("app/A.java", *(f"+{row}" for row in rows))
+    result = analyze_pr(diff, load_source=lambda _path: "\n".join(rows) + "\n", custom_rules_path=rules)
+    assert result["coverage_gaps"] == gaps
+    assert [a["file_line"] for a in result["alerts"] if "Sensitive value" in a["message"]] == [3] * alerts

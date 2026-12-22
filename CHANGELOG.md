@@ -35,6 +35,8 @@
 - Model findings that collide on (category, path, line) keep the more severe one.
 - MCP `validate_review`: with `diff`, touched files come only from the diff; Stage 0 also runs server-side when only `body` or `checks` are passed.
 - Stage 0 for SQL, JS/TS, Java, Kotlin, Prisma and custom rules: a lone CR in a diff line now ends the line. JS/TS lines also end at U+2028 and U+2029. Before, a comment could hide the code after it, with no coverage gap. SQL and custom rules read a lone CR both ways, because SQLite does not end a comment there. Semantic analysis of a Java or Kotlin file with a lone CR is now a coverage gap.
+- Stage 0 for Java now translates ASCII Unicode escapes before it reads comments, as the compiler does. Before, an escaped line end in a comment hid the code after it. An escaped line end is a coverage gap for semantic analysis.
+- Stage 0 for Java and Kotlin: the character literal `'"'` no longer starts a string. Before, it hid the code up to the next quote.
 - A diff with CRLF in its headers now gives the same Stage 0 alerts as an LF diff. Before, each path kept the CR, and most file checks did not run.
 
 ### Providers, review layers, multi-database

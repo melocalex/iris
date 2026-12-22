@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from core.review.diff import Patch
+from .jvm import decode_unicode_escapes
 
 LANGUAGES = {".java": "java", ".kt": "kotlin", ".ts": "typescript", ".tsx": "tsx"}
 _SCOPES = {"block", "statement_block", "class_body"}
@@ -104,6 +105,11 @@ def analyze_flow(path: str, source: str, patch: Patch):
     from tree_sitter import Parser
 
     name = LANGUAGES[Path(path).suffix.lower()]
+    if name == "java":
+        decoded = decode_unicode_escapes(source)
+        if decoded.count("\n") != source.count("\n"):  # The line numbers would no longer be those of the file.
+            raise IncompleteTree("semantic parse does not support an escaped line end")
+        source = decoded
     # Java and Kotlin end a comment at a lone CR. Their grammars do not, so the comment would hide code.
     if name in ("java", "kotlin") and "\r" in source.replace("\r\n", "\n"):
         raise IncompleteTree("semantic parse does not support a lone CR")
