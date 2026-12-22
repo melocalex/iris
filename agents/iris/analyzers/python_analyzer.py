@@ -207,12 +207,37 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
     return findings
 
 
-def _local_names(tree: ast.Module) -> set[str]:
-    """Names that this code assigns or takes as a parameter, and does not import."""
-    bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    bound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
-    imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
-    return bound - {(a.asname or a.name).split(".")[0] for n in imports for a in n.names}
+_SCOPES = (
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+)
+
+
+def _local_uses(tree: ast.Module) -> set[int]:
+    """The `id()` of each name that its scope, or a scope around it, assigns or takes as a parameter.
+
+    An import in the same scope wins. A name in one function says nothing about the next function.
+    """
+    found: set[int] = set()
+    scopes: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
+    while scopes:
+        scope, names = scopes.pop()
+        own, inner, stack = [], [], list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            own.append(node)
+            if isinstance(node, _SCOPES):
+                inner.append(node)
+            else:
+                stack.extend(ast.iter_child_nodes(node))
+        if not isinstance(scope, ast.ClassDef):  # the methods of a class do not see its names
+            names |= {n.id for n in own if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            names |= {n.arg for n in own if isinstance(n, ast.arg)}
+        imports = [a for n in own if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
+        names -= {(a.asname or a.name).split(".")[0] for a in imports}
+        found |= {id(n) for n in own if isinstance(n, ast.Name) and n.id in names}
+        scopes.extend((node, names) for node in inner)
+    return found
 
 
 def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = None) -> list[dict[str, object]]:
@@ -228,7 +253,7 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
         tree, parsed_src, line_offset = parsed
 
     findings: list[dict[str, object]] = []
-    local_names = _local_names(tree)
+    local_uses = _local_uses(tree)
     for node in ast.walk(tree):
         lineno = max(1, getattr(node, "lineno", 1) - line_offset)
         raw_end = getattr(node, "end_lineno", None)
@@ -272,7 +297,7 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
                 owner = fn.value.id if isinstance(fn.value, ast.Name) else ""
                 if (
                     owner in ("requests", "httpx", "urllib", "request")
-                    and owner not in local_names
+                    and id(fn.value) not in local_uses
                     and "timeout" not in kw_map
                 ):
                     findings.append({
