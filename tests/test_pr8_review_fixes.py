@@ -1,4 +1,4 @@
-"""Regression tests for the Iris review of PR #8 (findings F6 and F7)."""
+"""Regression tests for the Iris reviews of PR #8 (findings F6 and F7) and PR #11 (finding A1)."""
 from __future__ import annotations
 
 import ast
@@ -52,6 +52,19 @@ def test_f6_null_byte_value_error_is_a_coverage_gap(monkeypatch) -> None:
     result = analyze_pr(_diff("+x = '\x00'", _ADDED_BLOCKER))
     assert result["coverage_gaps"] == ["app/client.py: Python parse incomplete near line 10"]
     assert _tls_lines(result) == [11]
+
+
+@pytest.mark.parametrize("error", [ValueError, RecursionError, MemoryError])
+def test_a1_only_a_syntax_error_starts_another_parse(monkeypatch, error: type[Exception]) -> None:
+    calls = []
+
+    def parse(*_args, **_kwargs):
+        calls.append(1)
+        raise error
+
+    monkeypatch.setattr(ast, "parse", parse)
+    assert python_analyzer._parse_python_snippet("app/client.py", "x = 1") is None
+    assert len(calls) == 1
 
 
 def test_f7_context_line_does_not_hide_added_blocker() -> None:
