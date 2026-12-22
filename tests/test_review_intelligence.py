@@ -107,7 +107,7 @@ def test_consumer_requirements(tmp_path):
 
 
 def run_review(
-    conn, *, head="1", repo="org/test", source="value = 42", path="main.py", engine=None, **kwargs
+    conn, *, head="1", repo="org/test", source="value = 42", path="main.py", engine=None, number=1, **kwargs
 ):
     finding = dict(
         path=path, line=1, claim="Prefer named constant", category="pattern", severity="fix", evidence=source
@@ -116,7 +116,7 @@ def run_review(
     return execute_pr_review(
         mem=Memory(conn),
         repo=repo,
-        pr={"number": 1, "head": {"sha": head}},
+        pr={"number": number, "head": {"sha": head}},
         diff=patch(path, source),
         checks=[],
         reviewer_prompt="",
@@ -142,10 +142,10 @@ def test_feedback_is_local_reversible_and_does_not_change_verdict(tmp_path):
         ]:
             assert run_review(conn, **options)["inline_count"] == 1
         feedback.decide(conn, 1, restore=True)
-        assert run_review(conn)["inline_count"] == 1
+        assert run_review(conn, number=2)["inline_count"] == 1
         feedback.decide(conn, 1)
         conn.execute("UPDATE finding_feedback SET expires_at='2000-01-01'")
-        assert run_review(conn)["inline_count"] == 1
+        assert run_review(conn, number=3)["inline_count"] == 1
 
 
 def test_no_operator_mute_for_blocker():

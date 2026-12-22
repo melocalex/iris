@@ -9,14 +9,20 @@ from typing import Any, Callable
 
 from core import engine, review, shield
 from core.memory import Memory
+from core.repo_reader import RepoReader
 
 from core.review_config import ReviewLayersConfig
 
 from .. import approval, audit, feedback, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
-from . import layers
+from . import conversation, followup, layers
 from .batches import plan_batches
 from .routing import risk_class
+
+
+def review_key(kind: str, repo: str, number: int, head_sha: str, review_round: int) -> str:
+    """Dedup key of one review. Each review request for the same commit starts a new round."""
+    return f"{kind}:{repo}#{number}:{head_sha}" + (f":{review_round}" if review_round else "")
 
 
 def execute_pr_review(
@@ -43,6 +49,9 @@ def execute_pr_review(
     max_batches: int = 1,
     diff_limit: int = 12_000,
     load_source: Callable[[str, str, str], str] | None = None,
+    open_repo: Callable[[str, str], RepoReader] | None = None,
+    review_round: int = 0,
+    replies: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run one complete deterministic PR review pipeline with its own SQLite connection."""
     pr_num = int(pr["number"])
@@ -79,6 +88,8 @@ def execute_pr_review(
     if reasons and audit_fn is not None:
         audit_note = audit_fn(repo, pr_num, head_sha, reasons)
 
+    priors = mem.open_findings(repo, pr_num, limit=followup.MAX_PRIORS + 1)
+
     # Review generation via custom/OCR function or native LLM adapter
     def context(content: str, scope: str = "") -> ReviewContext:
         nonce = shield.new_nonce()
@@ -93,14 +104,18 @@ def execute_pr_review(
             nonce,
             provenance=shield.Provenance("github:alerts", True),
         )
+        prior_block, prior_ids = followup.prompt_block(priors, diff, content if scope else diff, nonce)
+        prior_block += conversation.reply_block(replies or [], nonce)
         prompt = (
             scope + f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
             f"Stage 0 structural alerts: {fenced_alerts}\n"
             + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
-            + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n\n"
-            "For each blocker, set path and RIGHT-side line and copy the exact added source line into evidence (without +). "
+            + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n{prior_block}\n"
+            "For each finding, set id, severity (blocker | fix | suggestion), category, claim, mechanism, scenario, fix, "
+            "path, RIGHT-side line, and evidence: the exact added source line (without +). "
+            "When a replacement of exactly that one line fixes the problem, put the replacement in code_suggestion. "
             "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
-            "question, before_merge, good, capabilities, unmapped."
+            "question, before_merge, good, capabilities, unmapped" + (", prior_findings." if prior_block else ".")
         )
 
         return ReviewContext(
@@ -117,6 +132,8 @@ def execute_pr_review(
             base_sha=str((pr.get("base") or {}).get("sha") or ""),
             fetch_ref=f"pull/{pr_num}/head",
             clone=clone,
+            open_repo=(lambda: open_repo(repo, head_sha)) if open_repo else None,
+            prior_ids=prior_ids,
         )
 
     ctx = context(stage0["prioritized_diff"])
@@ -152,19 +169,29 @@ def execute_pr_review(
     else:
         raise ValueError("Either review_fn, adapter, or layers_config must be provided")
 
+    too_many = ("More open findings than one review can follow up",) if len(priors) > followup.MAX_PRIORS else ()
     # Stage 0 alerts and diff truncation are merged in code: the model cannot drop or override them.
     validated = review.validate_review_dict(
         raw_result,
         touched_files=touched or None,
         stage0_alerts=stage0["alerts"],
         diff=diff,
-        coverage_gaps=tuple(stage0["coverage_gaps"]),
+        coverage_gaps=(*stage0["coverage_gaps"], *too_many),
         diff_truncated=stage0["diff_truncated"] and not batches,
     )
+    follow = followup.follow_up(
+        validated, priors, mem.finding_ids(repo, pr_num), diff, head_sha, same_commit=review_round > 0
+    )
+    validated = follow.review
+    carried = {id(f) for f in follow.carried}
     visible, fingerprints = feedback.apply_feedback(mem.conn, repo, validated, diff)
     hidden = len(validated.findings) - len(visible)
+    shown = {id(f) for f in visible}
     commentable = review.parse_commentable_lines(diff)
-    inline_comments, body_only = review.build_inline_comments(visible, commentable)
+    # A carried finding already has a comment on the PR. The "Prior findings" list shows its state.
+    inline_comments, body_only = review.build_inline_comments(
+        [f for f in visible if id(f) not in carried], commentable
+    )
     display = copy(validated)
     display.findings = visible
     if hidden:
@@ -216,14 +243,24 @@ def execute_pr_review(
                 "line": f.line,
                 "claim": f.claim,
                 "digest": fingerprints.get(id(f)),
+                # Only a finding with stored evidence is followed up. One that the operator hid is not, and
+                # neither is one that cites `path:line`: that text cannot show when the code changes.
+                "evidence": (
+                    f.evidence
+                    if id(f) in shown and not f.deterministic and f.evidence != f"{f.path}:{f.line}"
+                    else None
+                ),
             }
             for f in validated.findings
+            if id(f) not in carried
         ],
+        closed=follow.closed,
     )
     receipt = {
         "repo": repo,
         "pr_number": pr_num,
         "head_sha": head_sha,
+        "round": review_round,
         "verdict": validated.verdict,
         "event": gh_event,
         "post_merge": is_post_merge,
@@ -242,7 +279,7 @@ def execute_pr_review(
             receipt,
             actor="watcher",
             source_type="github:review",
-            dedup_key=f"ready:{repo}#{pr_num}:{head_sha}",
+            dedup_key=review_key("ready", repo, pr_num, head_sha, review_round),
         )
         # The commit status describes the verdict itself, not the hidden-advisory note.
         state, desc = status.status_for_verdict(validated.verdict, summary=validated.summary)
@@ -261,6 +298,7 @@ def execute_pr_review(
         "native_batches": len(batches),
         "coverage": validated.coverage,
         "inline_count": len(inline_comments),
+        "prior_states": [p.status for p in validated.prior_findings],
         "stage0_alerts": len(stage0["alerts"]),
         "markdown": markdown,
         "card": review.render_card_summary(repo, pr_num, title, display),
@@ -275,7 +313,7 @@ def finish_review(mem: Memory, receipt: dict[str, Any], title: str) -> str:
         receipt,
         actor="watcher",
         source_type="github:review",
-        dedup_key=f"review:{repo}#{pr_num}:{head_sha}",
+        dedup_key=review_key("review", repo, pr_num, head_sha, int(receipt.get("round") or 0)),
     )
     if not receipt["post_merge"] and receipt["verdict"] == "clean":
         return approval.request_operator_approval(

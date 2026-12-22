@@ -12,7 +12,7 @@ Never give Iris a personal access token (PAT). Create a dedicated GitHub App own
 | Checks | Read | Reading CI check results |
 | Actions | Read | Reading workflow run failure details |
 | Commit statuses | Write | Publishing `iris/review` status gate (optional) |
-| Issues | Read & Write | Reading/creating issues (optional) |
+| Issues | Read & Write | Reading/creating issues (optional). `review.pr_comments` needs read access |
 
 ### Authentication (Zero Python Crypto Deps)
 `core/github_app.py` signs RS256 JWTs using the `openssl` CLI and caches short-lived installation tokens:
@@ -41,11 +41,16 @@ JSON
 ```
 
 ## 3. Emergency Release Command
-Authorized logins (`release_logins` in `config/iris.yml`) can comment on a blocked PR:
+Set `review.pr_comments` and `review.post_status`. Then an authorized login (`release_logins` in `config/iris.yml`) can comment on a PR that Iris holds:
 ```text
 @iris release abc1234: hotfix verified by on-call
 ```
-Enforced rules (`agents/iris/status.py`):
-- PR authors (including human authors behind app-opened PRs) **cannot** release their own PRs.
+Enforced rules (`agents/iris/status.py`, `agents/iris/watcher/conversation.py`):
+- PR authors **cannot** release their own PRs. A person who wrote or committed one of its commits cannot release it either.
+- Iris refuses the release when GitHub links a commit to no account, or when the PR has 250 commits or more.
+- Commit identity comes from Git metadata, which a writer can forge. Put only people that you trust in `release_logins`.
 - Commit SHA prefix (>= 7 hex chars) must match the current head.
-- Comments edited by anyone other than the original author are rejected.
+- An edited comment is rejected, because the comment list does not say who edited it. Write a new comment.
+- The comment must be newer than the last review of that commit.
+
+For `@iris review` and replies to findings, see [Answer comments](../pull-request-reviews.md#answer-comments).

@@ -37,12 +37,13 @@ class Finding:
     code_suggestion: str = ""
     analysis_limit: str = ""
     model_advisory: bool = False
+    deterministic: bool = False  # from Stage 0, never from a model
 
 
 @dataclass
 class PriorStatus:
     id: str
-    status: str  # resolved | kept | withdrawn
+    status: str  # resolved | kept | withdrawn from the model; the watcher adds unconfirmed | replaced
     category: str
     claim: str
     reason: str = ""
@@ -100,6 +101,7 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
                 evidence=f"Stage 0 deterministic check: {message}",
                 path=str(alert["path"]) if alert.get("path") else None,
                 line=alert.get("file_line"),
+                deterministic=True,
             )
         )
     return out
@@ -118,6 +120,25 @@ def _evidence_in_patch(patch: Any, line: int | None, evidence: str) -> bool:
         return True
     deleted = patch.removed.get(line, []) + patch.removed.get(line + 1, [])
     return any(text.strip() == evidence for text in deleted)
+
+
+def _one_line_suggestion(text: str, patch: Any, path: str | None, line: int | None, evidence: str) -> str:
+    """Return a replacement that GitHub can apply to exactly `line`, or nothing.
+
+    One click commits this text, so the finding must quote the added line that the text replaces.
+    `path:line` is the evidence format of the Open Code Review engine.
+    """
+    if patch is None or line not in patch.added:
+        return ""
+    current = patch.lines[line]
+    if evidence not in (current.strip(), f"{path}:{line}") or "```" in text or len(text) > 2000:
+        return ""
+    if not text.strip() or text.strip() == current.strip():
+        return ""
+    indent = current[: len(current) - len(current.lstrip())]
+    if indent and not text[0].isspace():
+        text = "\n".join(indent + row if row.strip() else row for row in text.split("\n"))
+    return text
 
 
 def validate_review_dict(
@@ -182,6 +203,10 @@ def validate_review_dict(
         if sev == "blocker" and patches is not None and not _evidence_in_patch(patches.get(path), line, evidence):
             sev, cat = "fix", "unproven"
 
+        suggestion = str(item.get("code_suggestion") or "").strip("\r\n").rstrip()
+        if patches is not None:
+            suggestion = _one_line_suggestion(suggestion, patches.get(path), path, line, evidence)
+
         dedup_key = (cat, path or "", line)
         kept = model_findings.get(dedup_key)
         if kept is not None and sev_rank[kept.severity] <= sev_rank[sev]:
@@ -199,7 +224,7 @@ def validate_review_dict(
                 fix=str(item.get("fix") or "").strip(),
                 path=path,
                 line=line,
-                code_suggestion=str(item.get("code_suggestion") or "").strip(),
+                code_suggestion=suggestion,
                 model_advisory=(str(item.get("severity")).strip().lower() in ("fix", "suggestion")
                                 and cat not in ("unproven", "security", "integrity", "concurrency", "cross-repo")),
                 analysis_limit=str(item.get("analysis_limit") or "").strip(),
