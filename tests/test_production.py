@@ -91,6 +91,29 @@ def test_timeout_rule_needs_the_http_library(before, found):
     assert any("without an explicit timeout" in m for m in messages) is found
 
 
+@pytest.mark.parametrize(
+    "code,lines",
+    [
+        # Another function, class or comprehension has a local `requests`. `fetch` still calls the library.
+        ("def helper(requests):\n    return requests.get(1)\ndef fetch(url):\n    return requests.get(url)\n", [4]),
+        ("class A:\n    requests = 1\n    def fetch(self, url):\n        return requests.get(url)\n", [4]),
+        ("def fetch(url, rows):\n    ids = [requests for requests in rows]\n    return requests.get(url)\n", [3]),
+        ("def f(requests):\n    def g(url):\n        import requests\n        return requests.get(url)\n", [4]),
+        # The local name wins over the import of the file, also in a nested function.
+        ("import requests\ndef helper(requests):\n    return requests.get(1)\n", []),
+        ("def f(requests):\n    return lambda key: requests.get(key)\n", []),
+        ("requests = load()\ndef f(key):\n    return requests.get(key)\n", []),
+        ("x = " + "lambda: " * 400 + "requests.get(1)\n", [1]),
+    ],
+)
+def test_timeout_rule_follows_the_scope_of_a_name(code, lines):
+    count = len(code.splitlines())
+    diff = f"diff --git a/q.py b/q.py\n@@ -0,0 +1,{count} @@\n" + "".join(f"+{x}\n" for x in code.splitlines())
+    for source in (None, lambda _: code):
+        alerts = analyze_pr(diff, load_source=source)["alerts"]
+        assert [a["file_line"] for a in alerts if "without an explicit timeout" in a["message"]] == lines
+
+
 def test_svg_listener_only_attribute_added():
     diff = patch("Icon.tsx", " <svg\n+  onKeyDown={keyHandler}\n />")
     assert any("onKeyDown" in a["message"] for a in analyze_pr(diff)["alerts"])

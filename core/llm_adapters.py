@@ -263,7 +263,9 @@ def _history_wire(messages: list[dict[str, Any]]) -> str | None:
 # --------------------------------------------------------------------------------------------
 
 
-def _openai_compatible(name: str, label: str, base_url: str, *, token_param: str = "max_tokens") -> ProviderSpec:
+def _openai_compatible(
+    name: str, label: str, base_url: str, *, token_param: str = "max_tokens", supports_tool_choice: bool = True
+) -> ProviderSpec:
     def factory(s: config.ProviderSettings, key: str, _llm: config.LLMConfig) -> ModelAdapter:
         return OpenAICompatibleAdapter(
             provider=name,
@@ -272,6 +274,7 @@ def _openai_compatible(name: str, label: str, base_url: str, *, token_param: str
             base_url=s.base_url or base_url,
             label=label,
             token_param=token_param,
+            supports_tool_choice=supports_tool_choice,
         )
 
     return ProviderSpec(name=name, wire=WIRE_OPENAI, factory=factory, default_base_url=base_url)
@@ -293,8 +296,9 @@ register_provider(ProviderSpec(
 register_provider(_openai_compatible(
     "openai", "OpenAI", "https://api.openai.com/v1", token_param="max_completion_tokens"
 ))
+# The Gemini documentation does not list `tool_choice: none`. An HTTP 400 would stop the review.
 register_provider(_openai_compatible(
-    "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"
+    "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", supports_tool_choice=False
 ))
 register_provider(ProviderSpec(
     name="ollama",

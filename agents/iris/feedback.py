@@ -52,15 +52,21 @@ def apply_feedback(conn, repo, review, diff, pr_number=None):
     return visible, fingerprints
 
 
-def find_at(conn, repo, pr_number, sha, path, line):
-    """The finding at this place, when it is the only one there and can receive feedback. Otherwise None."""
+def find_at(conn, repo, places):
+    """Map each place (PR number, commit, path, line) to its finding, when that finding can receive feedback.
+
+    Any second finding at the place makes it ambiguous, also a withdrawn one: its comment is still on the PR.
+    """
     rows = conn.execute(
-        "SELECT f.finding_id FROM review_findings AS r LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
-        "WHERE r.repo=? AND r.pr_number=? AND r.head_sha=? AND r.path=? AND r.line=? "
-        "AND r.status IN ('open','false_positive') LIMIT 2",
-        (repo, pr_number, sha, path, line),
-    ).fetchall()
-    return rows[0][0] if len(rows) == 1 else None
+        "SELECT r.pr_number, r.head_sha, r.path, r.line, MAX(f.finding_id) FROM json_each(?) AS p "
+        "JOIN review_findings AS r ON r.repo=? AND r.pr_number=json_extract(p.value,'$[0]') "
+        "AND r.head_sha=json_extract(p.value,'$[1]') AND r.path=json_extract(p.value,'$[2]') "
+        "AND r.line=json_extract(p.value,'$[3]') LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
+        "GROUP BY r.pr_number, r.head_sha, r.path, r.line "
+        "HAVING COUNT(f.finding_id)=1 AND COUNT(*)=1 AND MAX(r.status) IN ('open','false_positive')",
+        (json.dumps(list(places)), repo),
+    )
+    return {tuple(place): finding for *place, finding in rows}
 
 
 def decide(conn, finding_id, restore=False):

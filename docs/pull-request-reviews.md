@@ -110,6 +110,7 @@ later commits of the PR for 30 days, also when the model uses other words. Iris 
   `fix`.
 - The place of the comment selects the finding, not its text. Two findings on one line are ambiguous, so Iris hides none.
 - The verdict does not change, and the review gives the number of hidden findings.
+- A dismissal that Iris refuses is stored too. When its author can ask for a review, it counts as a normal reply.
 - On other PRs, Iris hides only an exact repeat, for 30 days. This is not a memory of your preferences: write a
   [custom rule](../config/preflight.example.yml) for the whole repository.
 - An operator can undo it with [`--restore`](review-intelligence.md#record-and-reverse-false-positives).
