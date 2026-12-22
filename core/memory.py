@@ -223,6 +223,18 @@ class Memory:
         keys = ("row_id", "id", "severity", "category", "path", "line", "claim", "evidence")
         return [dict(zip(keys, row)) for row in rows]
 
+    def last_reported(self, repo: str, pr_number: int, *, limit: int = 1000) -> dict[tuple[str, str], int]:
+        """How often the last review of a PR found each (path, claim) that is not followed up."""
+        key = f"review:{repo}#{pr_number}"  # `review_key` in the watcher. `;` is the character after `:`.
+        rows = self.conn.execute(
+            "SELECT path, claim, COUNT(DISTINCT line) FROM review_findings WHERE repo = ? AND pr_number = ? "
+            "AND evidence IS NULL AND path IS NOT NULL AND head_sha = (SELECT json_extract(payload, '$.head_sha') "
+            "FROM events WHERE dedup_key >= ? AND dedup_key < ? ORDER BY ts DESC, rowid DESC LIMIT 1) "
+            "GROUP BY path, claim LIMIT ?",
+            (repo, pr_number, f"{key}:", f"{key};", limit),
+        ).fetchall()
+        return {(path, claim): count for path, claim, count in rows}
+
     def release_blockers(self, repo: str, pr_number: int) -> None:
         """A person overrode these blockers. The next commit gets a fresh review instead of an old hold."""
         with self.conn:

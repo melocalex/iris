@@ -12,8 +12,10 @@ from core.review.diff import git_path, parse_patches
 from .analyzers import contracts, flow
 from .analyzers.incremental import python_changes
 from .analyzers.jvm import analyze_jvm, decode_unicode_escapes
+from .analyzers.linters import run_linters
 
 from core.config import load_yaml_file
+from core.review_config import LinterConfig
 
 from .analyzers import (
     analyze_js_ts_source,
@@ -106,6 +108,7 @@ def analyze_pr(
     checks: list[dict[str, Any]] | None = None,
     custom_rules_path: Path | None = None,
     sql_dialect: str | None = None,
+    linters: tuple[LinterConfig, ...] = (),
 ) -> dict[str, Any]:
     """Run Stage 0 structural checks across SQL/ORM migrations, Python AST, JS/TS, CI checks, and custom rules."""
     alerts: list[dict[str, Any]] = []
@@ -227,6 +230,10 @@ def analyze_pr(
                     "path": path,
                     "message": str(rule.get("message") or f"Matched custom rule {rule.get('id', '')}"),
                 })
+
+    found, missed = run_linters(linters, patches, load_source)
+    alerts.extend(found)
+    gaps.extend(missed)
 
     has_critical_code = any(
         _CRITICAL_PATH_RE.search(p)

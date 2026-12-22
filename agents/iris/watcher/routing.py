@@ -25,7 +25,12 @@ def known_price(model):
 
 
 def risk_class(stage0, reasons):
-    if reasons or stage0["alerts"] or stage0["coverage_gaps"] or stage0["diff_truncated"]:
+    # Style advice from an external linter is no reason to pay for the stronger model.
+    alerts = [
+        a for a in stage0["alerts"]
+        if not a.get("linter") or a["severity"] == "blocker" or a["category"] != "pattern"
+    ]
+    if reasons or alerts or stage0["coverage_gaps"] or stage0["diff_truncated"]:
         return "elevated"
     return "routine"
 

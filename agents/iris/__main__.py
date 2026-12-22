@@ -55,9 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     rules = args.config.with_name("preflight.yml")
     validate_rules(rules)
     if args.preflight:
+        from .analyzers.linters import check_linters
         from .preflight import analyze_pr
 
         from core.clones import read_object_file
+        check_linters(cfg.linters)
         loader = None
         if args.source_repo or args.head:
             if not args.source_repo or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?",args.head or ""):
@@ -67,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
         # `read_text` turns a lone CR into a new line. That line has no diff prefix, so Stage 0 would skip it.
         diff = args.preflight.read_bytes().decode("utf-8").replace("\r\n", "\n")
         result = analyze_pr(diff,repo=args.repo,
-                            load_source=loader,custom_rules_path=rules,diff_limit=cfg.diff_limit)
+                            load_source=loader,custom_rules_path=rules,diff_limit=cfg.diff_limit,
+                            linters=cfg.linters)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
