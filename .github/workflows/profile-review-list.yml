@@ -1,0 +1,45 @@
+name: Profile review list
+
+# Each Iris review updates the review list in the profile README (melocalex/melocalex).
+# PROFILE_DEPLOY_KEY is a deploy key. It can write to that repository only.
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  update-profile:
+    # A pull request from a fork gets no secrets, so this job cannot push for it.
+    if: >-
+      github.event.review.user.login == 'iris-melocalex[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: melocalex/melocalex
+          ref: main
+          ssh-key: ${{ secrets.PROFILE_DEPLOY_KEY }}
+      - name: Refresh the list and push it
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_ID: ${{ github.event.review.id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          result=1
+          # GitHub search can find a new review late, and another run can push first. Try four times.
+          for wait in 0 10 20 30; do
+            sleep "$wait"
+            git fetch -q origin main
+            git checkout -q -B main FETCH_HEAD
+            python3 iris/feed.py || continue
+            git diff --quiet README.md || git commit -q -m "Update Iris review feed" README.md
+            git push -q origin main || continue
+            result=0
+            if grep -q "pullrequestreview-$REVIEW_ID" README.md; then break; fi
+          done
+          exit "$result"

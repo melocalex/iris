@@ -91,6 +91,8 @@ python -m agents.iris --preflight examples/orders.diff   # Stage 0 on one diff
 - A tag `v*.*.*` runs `.github/workflows/release.yml`. It tests, builds and publishes to PyPI with trusted publishing.
 - `.github/workflows/iris-webhook.yml` notifies the Iris OpenBot routine on every non-draft PR. It reads its URL and
   signing secret from repository secrets.
+- `.github/workflows/profile-review-list.yml` updates the review list in the profile README after each Iris review.
+  It pushes with the deploy key in `PROFILE_DEPLOY_KEY`. That key can write only to `melocalex/melocalex`.
 
 ## Code map
 
