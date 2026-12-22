@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 
+from .python_analyzer import PARSE_ERRORS
 from .sql_analyzer import analyze_sql_migration
 from .sql_dialects import DEFAULT_DIALECT, normalize_dialect
 
@@ -128,7 +129,7 @@ def analyze_python_migration(path: str, source: str, dialect: str | None = None)
     pg = d == "postgres"
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except PARSE_ERRORS:
         # Partial hunk of an existing file: fall back to whole-token call matching.
         return [
             _f(path, sev, msg, "migration")
@@ -189,16 +190,16 @@ def analyze_prisma_diff(path: str, diff_block: str) -> list[dict[str, str]]:
     """Same check on a unified-diff block, using context lines to know which block a field is in.
 
     State resets at every hunk: a field is only "inside a new model" when that model's header line
-    was itself added in the same hunk.
+    was itself added in the same hunk. Prisma also ends a line at a lone CR; each part keeps the diff prefix.
     """
     lines: list[tuple[bool, str] | None] = []
-    for raw in diff_block.splitlines():
+    for raw in diff_block.split("\n"):
         if raw.startswith("@@"):
             lines.append(None)  # hunk boundary
         elif raw.startswith("+") and not raw.startswith("+++"):
-            lines.append((True, raw[1:]))
+            lines.extend((True, part) for part in raw[1:].split("\r"))
         elif raw.startswith(" "):
-            lines.append((False, raw[1:]))
+            lines.extend((False, part) for part in raw[1:].split("\r"))
     return _prisma_scan(path, lines)
 
 

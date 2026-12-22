@@ -15,7 +15,7 @@ class Patch:
 
 
 def git_path(header: str) -> str | None:
-    match = re.fullmatch(r'diff --git (?:"a/(?:[^"\\]|\\.)*"|a/.+?) ("b/.*"|b/.+)', header)
+    match = re.fullmatch(r'diff --git (?:"a/(?:[^"\\]|\\.)*"|a/.+?) ("b/.*"|b/.+)', header.rstrip("\r"))
     if not match:
         return None
     path = match[1]
