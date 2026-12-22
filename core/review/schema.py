@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import shield
 from .diff import parse_patches
 
 SEVERITIES = ("blocker", "fix", "suggestion")
@@ -19,6 +20,8 @@ CATEGORIES = (
     "pattern",
     "unproven",
 )
+MAX_WALKTHROUGH = 30
+MAX_WALKTHROUGH_CHARS = 200
 VERDICTS = ("blocker", "nonblocking", "clean", "inconclusive")
 
 
@@ -62,6 +65,7 @@ class ReviewResult:
     good: str = ""
     capabilities: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
+    walkthrough: list[tuple[list[str], str]] = field(default_factory=list)  # files and what changed there
     verdict: str = "inconclusive"
 
     def __post_init__(self) -> None:
@@ -107,6 +111,24 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
     return out
 
 
+def as_list(value: Any) -> list[Any]:
+    """The items of a list field. A model can return one bare value for it."""
+    return list(value) if isinstance(value, (list, tuple)) else [value] if value else []
+
+
+def _walkthrough(raw: Any, touched_files: set[str]) -> list[tuple[list[str], str]]:
+    """Entries of the model about files of this PR. They are for display: a wrong one is dropped, nothing more."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("files"), list):
+            continue
+        files = [f for f in item["files"] if isinstance(f, str) and f in touched_files]
+        change = shield.mask_pii(str(item.get("change") or "").strip())  # before the cut: a half email is not masked
+        if files and change:
+            out.append((files, change[:MAX_WALKTHROUGH_CHARS]))
+    return out[:MAX_WALKTHROUGH]
+
+
 def _evidence_in_patch(patch: Any, line: int | None, evidence: str) -> bool:
     """True when a blocker's evidence is a line this PR changed at `line`.
 
@@ -149,6 +171,7 @@ def validate_review_dict(
     diff_truncated: bool = False,
     diff: str | None = None,
     coverage_gaps: tuple[str, ...] = (),
+    walkthrough: bool = False,
 ) -> ReviewResult:
     """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
 
@@ -160,7 +183,10 @@ def validate_review_dict(
     coverage = str(raw.get("coverage") or "partial").strip().lower()
     if coverage not in ("complete", "partial"):
         coverage = "partial"
-    notes = [str(x) for x in (raw.get("coverage_notes") or []) if str(x).strip()]
+    notes = [str(x) for x in as_list(raw.get("coverage_notes")) if str(x).strip()]
+    items = as_list(raw.get("findings"))
+    if not all(isinstance(item, dict) for item in items):
+        notes.append("The model returned a finding that Iris cannot read.")
 
     patches = parse_patches(diff) if diff is not None else None
     notes.extend(coverage_gaps)
@@ -175,7 +201,7 @@ def validate_review_dict(
     # Model findings deduplicated by (category, path, line); on a collision the MORE severe one wins,
     # so a shallow `fix` listed first can never swallow a deeper `blocker` on the same line.
     model_findings: dict[tuple[str, str, int | None], Finding] = {}
-    for i, item in enumerate(raw.get("findings") or [], start=1):
+    for i, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
         sev = str(item.get("severity") or "fix").strip().lower()
@@ -243,7 +269,7 @@ def validate_review_dict(
             reason=str(p.get("reason") or ""),
             commit=str(p.get("commit") or ""),
         )
-        for p in (raw.get("prior_findings") or [])
+        for p in as_list(raw.get("prior_findings"))
         if isinstance(p, dict)
     ]
 
@@ -254,8 +280,9 @@ def validate_review_dict(
         findings=findings,
         prior_findings=priors,
         question=str(raw.get("question") or "").strip(),
-        before_merge=[str(x).strip() for x in (raw.get("before_merge") or []) if str(x).strip()],
+        before_merge=[str(x).strip() for x in as_list(raw.get("before_merge")) if str(x).strip()],
         good=str(raw.get("good") or "").strip(),
-        capabilities=[str(x).strip() for x in (raw.get("capabilities") or []) if str(x).strip()],
-        unmapped=[str(x).strip() for x in (raw.get("unmapped") or []) if str(x).strip()],
+        capabilities=[str(x).strip() for x in as_list(raw.get("capabilities")) if str(x).strip()],
+        unmapped=[str(x).strip() for x in as_list(raw.get("unmapped")) if str(x).strip()],
+        walkthrough=_walkthrough(raw.get("walkthrough"), touched_files or set()) if walkthrough else [],
     )

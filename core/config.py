@@ -214,6 +214,7 @@ class AgentConfig:
     diff_limit: int = 12_000
     repo_context: bool = False
     pr_comments: bool = False
+    walkthrough: bool = False
     webhook: bool = False
     webhook_host: str = "127.0.0.1"
     webhook_port: int = 9109
@@ -311,6 +312,7 @@ class AgentConfig:
             diff_limit=int(g("DIFF_LIMIT", rev_y.get("diff_limit"), 12_000)),
             repo_context=parse_bool(g("REPO_CONTEXT", rev_y.get("repo_context"), False), key="REPO_CONTEXT"),
             pr_comments=parse_bool(g("PR_COMMENTS", rev_y.get("pr_comments"), False), key="PR_COMMENTS"),
+            walkthrough=parse_bool(g("WALKTHROUGH", rev_y.get("walkthrough"), False), key="WALKTHROUGH"),
             webhook=parse_bool(g("WEBHOOK", rev_y.get("webhook"), False), key="WEBHOOK"),
             webhook_host=str(g("WEBHOOK_HOST", rev_y.get("webhook_host"), "127.0.0.1")),
             webhook_port=int(g("WEBHOOK_PORT", rev_y.get("webhook_port"), 9109)),

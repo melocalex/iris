@@ -21,6 +21,12 @@ from .batches import plan_batches
 from .routing import risk_class
 
 
+WALKTHROUGH_PROMPT = (
+    ", walkthrough. `walkthrough` describes the change for a person who has not read it: a list of at most 10 "
+    "objects with `files` (paths of this PR that change together) and `change` (at most 20 words)."
+)
+
+
 def review_key(kind: str, repo: str, number: int, head_sha: str, review_round: int) -> str:
     """Dedup key of one review. Each review request for the same commit starts a new round."""
     return f"{kind}:{repo}#{number}:{head_sha}" + (f":{review_round}" if review_round else "")
@@ -44,6 +50,7 @@ def execute_pr_review(
     is_post_merge: bool = False,
     custom_rules_path: Path | None = None,
     linters: tuple[LinterConfig, ...] = (),
+    walkthrough: bool = False,
     layers_config: ReviewLayersConfig | None = None,
     engines: dict[str, ReviewEngine] | None = None,
     clone: Path | None = None,
@@ -118,7 +125,8 @@ def execute_pr_review(
             "path, RIGHT-side line, and evidence: the exact added source line (without +). "
             "When a replacement of exactly that one line fixes the problem, put the replacement in code_suggestion. "
             "Respond ONLY with valid JSON matching keys: coverage, coverage_notes, summary, findings, "
-            "question, before_merge, good, capabilities, unmapped" + (", prior_findings." if prior_block else ".")
+            "question, before_merge, good, capabilities, unmapped" + (", prior_findings" if prior_block else "")
+            + (WALKTHROUGH_PROMPT if walkthrough else ".")
         )
 
         return ReviewContext(
@@ -181,6 +189,7 @@ def execute_pr_review(
         diff=diff,
         coverage_gaps=(*stage0["coverage_gaps"], *too_many),
         diff_truncated=stage0["diff_truncated"] and not batches,
+        walkthrough=walkthrough,
     )
     follow = followup.follow_up(
         validated, priors, mem.finding_ids(repo, pr_num), diff, head_sha, same_commit=review_round > 0

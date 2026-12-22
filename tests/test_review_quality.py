@@ -157,7 +157,8 @@ def test_a_crash_of_the_pipeline_is_a_failed_review(monkeypatch):
 def test_a_malformed_findings_value_is_recorded_with_its_cost(findings):
     text = json.dumps({"coverage": "complete", "findings": findings})
     record, _ = review(ModelResponse(text=text, output_tokens=100))
-    assert not record["found"] and record["findings"] == [] and record["cost_usd"] > 0
+    assert not record["found"] and record["cost_usd"] > 0
+    assert len(record["findings"]) == isinstance(findings, dict)  # Iris keeps one finding outside a list
 
 
 def test_only_the_on_arm_can_be_forced_to_answer():

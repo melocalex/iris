@@ -9,6 +9,7 @@
 - The last step of a review tool loop forbids tool calls, so the review ends with an answer. It still lists the tools, because OpenRouter needs them in every request. A custom provider must accept `allow_tools`. The Anthropic adapter marks tool loops for the prompt cache.
 - SQLite schema version 3 adds `review_findings.evidence`. Iris makes a backup before the upgrade. **Breaking:** an older version of Iris refuses the upgraded database.
 - **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
+- **Behavior change:** coverage is `partial` when the model returns a finding that Iris cannot read. Before, Iris dropped it, and the verdict could be `clean`. One bare value for a list field no longer stops the review.
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
 ### External linters ([guide](docs/linters.md))
 - `review.linters` (off by default) runs `shellcheck`, `actionlint`, `biome`, `gitleaks` or any tool that prints SARIF on the changed files. Results are Stage 0 alerts on added lines. A linter that does not finish is a coverage gap. Linter settings in the PR have no effect.
@@ -21,6 +22,8 @@
 - A login in `release_logins` can answer a finding with `@iris dismiss: <reason>`. Iris hides that advice on later commits of the PR, for 30 days. Blockers, security findings and Stage 0 findings cannot be dismissed. The PR author and the commit writers cannot dismiss.
 - **Behavior change:** operator feedback also hides the same kind of advice about the same quoted line on the PR of the decision, not only an exact repeat.
 - New metric: `iris_dismissals_total`.
+### Walkthrough ([guide](docs/pull-request-reviews.md#walkthrough))
+- `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.

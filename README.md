@@ -6,7 +6,7 @@
 
 **Iris is a self-hosted code reviewer for pull requests.** Run checks on a local Git diff, embed the reviewer in an MCP host, or connect it to GitHub. The core uses only the Python standard library. Language models are optional.
 
-[See it work](#see-it-work) · [Quick start](#quick-start) · [Architecture](#architecture) · [GitHub](#github) · [Evaluation](#evaluation) · [Documentation](#documentation) · [Contributing](#contributing) · [MIT license](LICENSE)
+[See it work](#see-it-work) · [Quick start](#quick-start) · [Architecture](#architecture) · [GitHub](#github) · [Limits](#limits) · [Evaluation](#evaluation) · [Documentation](#documentation) · [Contributing](#contributing) · [MIT license](LICENSE)
 
 Iris separates finding a problem from deciding whether it blocks a change. A model can propose a finding. Python checks the evidence, preserves deterministic findings and computes the verdict. If the review missed part of the diff, the GitHub check stays pending unless a blocker already requires changes.
 
@@ -152,7 +152,7 @@ The watcher runs a deterministic preflight, called **Stage 0**, on the full diff
 
 ```mermaid
 flowchart TD
-    A[Git diff and CI checks] --> B["Stage 0 · deterministic checks"]
+    A[Git diff and CI checks] --> B["Stage 0 · deterministic checks and optional linters"]
     B -->|Findings| D[Evidence and coverage validation]
     B -->|Prioritized diff| C[Optional review engines]
     C -->|Structured findings| D
@@ -180,13 +180,14 @@ The [review pipeline](agents/iris/watcher/review_runner.py), [verdict rules](cor
 | Python | Missing HTTP timeouts, disabled TLS verification, unbounded retries and sensitive logging | [AST analyzer](agents/iris/analyzers/python_analyzer.py) |
 | JavaScript and TypeScript | Unguarded state transitions, monetary defaults and keyboard focus | [JS/TS analyzer](agents/iris/analyzers/js_ts_analyzer.py) |
 | Java, Kotlin, TypeScript and TSX | Local aliases that carry sensitive values into logs or monetary values through floating point | [Optional data flow analysis](agents/iris/analyzers/flow.py) |
+| Shell scripts, GitHub Actions workflows, JavaScript and secrets | Results of `shellcheck`, `actionlint`, `biome` and `gitleaks` on the added lines. Any tool that prints SARIF can join them. | [Optional linters](docs/linters.md) |
 | API contracts | Removed fields and incompatible values required by a declared consumer in another repository | [Consumer requirements](docs/review-intelligence.md#check-source-and-consumer-dependencies) |
 
 Copy [the example rules](config/preflight.example.yml) to `config/preflight.yml` to customize the checks. YAML configuration requires `python -m pip install -e ".[yaml]"`. Full-file data flow analysis also requires the `semantic` extra and a source snapshot.
 
 ### Use Iris over MCP
 
-Launch `iris-mcp` as a stdio server from your MCP client. Use `preflight_pr` to inspect a diff and `validate_review` to check a proposed review. Pass the original diff, PR body and checks to the validator so Iris can recompute the deterministic findings. Without those inputs, it relies on the caller for preflight results.
+Launch `iris-mcp` as a stdio server from your MCP client. Use `preflight_pr` to inspect a diff and `validate_review` to check a proposed review. Pass the original diff, PR body and checks to the validator so Iris can recompute the deterministic findings. Without those inputs, it relies on the caller for preflight results. The MCP tools do not run the optional linters.
 
 ## GitHub
 
@@ -208,18 +209,44 @@ iris --check
 iris --run
 ```
 
-The daemon polls GitHub and stores findings in SQLite. Check `http://127.0.0.1:9108/readyz` for task readiness and `/metrics` for Prometheus counters. With polling disabled, a healthy process may have zero active tasks.
+The daemon polls GitHub every 120 seconds and stores findings in SQLite. An optional [webhook](docs/webhook.md) makes it react after about three seconds. Check `http://127.0.0.1:9108/readyz` for task readiness and `/metrics` for Prometheus counters. With polling disabled, a healthy process may have zero active tasks.
 
 ### From the first commit to the merge
 
 - **Repository context.** With `review.repo_context`, the model reads callers and other files at the PR head commit. The tools are read-only.
 - **Follow-up.** On each new commit, Iris checks its open findings again. A model cannot close a blocker while the quoted line is still in the diff.
 - **Suggested changes.** GitHub shows a one-line fix with a commit button. The finding must quote the exact line that the fix replaces.
-- **Comments.** With `review.pr_comments`, people reply to a finding, write `@iris review`, or release a commit with a reason.
+- **Comments.** With `review.pr_comments`, people reply to a finding or write `@iris review`. Iris then reviews the commit again.
+- **Dismissed advice.** A person that you trust writes `@iris dismiss: <reason>`. Iris hides that advice on the PR for 30 days. Nobody can dismiss a blocker or a security finding.
+- **Release.** A person that you trust writes `@iris release <sha>: <reason>`. Iris stores the name and the reason. The PR author cannot do this.
+- **Walkthrough.** With `review.walkthrough`, each review ends with an explanation of the change, file by file.
+
+Follow-up and suggested changes are always on. The other features are off until you select them.
+
+```yaml
+clones_dir: /data/clones        # repo_context needs it
+release_logins: [your-lead]     # who can dismiss and release
+review:
+  post_reviews: true            # pr_comments needs it
+  post_status: true             # release needs it
+  repo_context: true
+  pr_comments: true
+  walkthrough: true
+  webhook: true                 # needs IRIS_WEBHOOK_SECRET
+  linters: [shellcheck, actionlint, gitleaks]   # install them first
+```
 
 See [Repository context, follow-up and comments](docs/pull-request-reviews.md) for the rules and limits.
 
 **Data boundary.** Disabling publication still allows configured providers to receive source code and PR text. Review the [provider chain](docs/llm-providers.md), [secret handling](docs/secrets.md) and [deployment guide](docs/production.md) before connecting private repositories. Iris exposes no merge operation.
+
+## Limits
+
+- Iris works with GitHub only. It has no editor extension, but an editor with MCP support can use `iris-mcp`.
+- It does not remember team preferences. Write a [custom rule](config/preflight.example.yml) for the whole repository.
+- A suggested change replaces one line. Iris does not resolve review threads.
+- It does not draw diagrams, write tests or connect to an issue tracker.
+- The tests prove the rules, not how many defects a model finds. Nobody has measured that for this version yet.
 
 ## Evaluation
 
