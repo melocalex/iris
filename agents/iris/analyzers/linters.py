@@ -3,7 +3,8 @@
 The PR author controls the files, so:
 - A linter reads a new directory that holds only the changed files of its own types. The linter settings
   of the PR are not there: `biome.json` or `.gitleaksignore` could switch the linter off.
-- A linter starts in an empty directory, so an interpreter does not load a module that the PR added.
+- A linter does not start in the directory of these files, so an interpreter does not load a module that the PR
+  added.
 - A linter gets no secrets and an empty home directory, and has a time limit and an output limit.
 - Only problems on lines that the PR added count. Old problems in the same file are not about this PR.
 - A linter that the operator selected and that did not finish is a coverage gap, never a clean result.
@@ -15,7 +16,7 @@ import os.path
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, NamedTuple
@@ -35,6 +36,12 @@ TIMEOUT_S = 60
 # Some tools count these as line breaks and git does not, so the line numbers would not match.
 _OTHER_LINE_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
 _SCRIPTS = ("*.js", "*.jsx", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts")
+_CODE = (
+    *_SCRIPTS, "*.py", "*.go", "*.java", "*.kt", "*.kts", "*.scala", "*.rb", "*.php", "*.cs", "*.rs", "*.swift",
+    "*.c", "*.h", "*.cc", "*.cpp", "*.hpp", "*.sh", "*.bash",
+)
+_DOCKERFILES = ("Dockerfile", "Dockerfile.*", "*.dockerfile", "*.Dockerfile", "Containerfile")
+CONFIG = "{config}"  # in a command: the path of the settings that the operator wrote
 
 
 class Problem(NamedTuple):
@@ -78,6 +85,30 @@ def parse_actionlint(report: Any) -> Iterator[Problem]:
         yield Problem(e["filepath"], e["line"], "error", e["kind"], e["message"])
 
 
+def parse_semgrep(report: Any) -> Iterator[Problem]:
+    """Not SARIF: there, a `nosem` comment marks a result as suppressed, also with `--disable-nosem`."""
+    for e in report["errors"]:
+        if not e.get("path"):
+            raise ValueError("the tool reports an error")
+        yield Problem(e["path"], 0, "error", "unchecked", str(e.get("message") or ""))
+    for r in report["results"]:
+        minor = r["extra"]["severity"].upper() in ("INFO", "LOW", "INVENTORY", "EXPERIMENT")
+        # The ID starts with the directories of the rules file. A review can be public.
+        rule = r["check_id"].rsplit(".", 1)[-1]
+        yield Problem(r["path"], r["start"]["line"], "note" if minor else "error", rule, r["extra"]["message"])
+
+
+def parse_eslint(report: Any) -> Iterator[Problem]:
+    for file in report:
+        for m in file["messages"]:
+            # ESLint also exits with 0 for a file that it ignored. That message has no line.
+            unchecked = m.get("fatal") or "line" not in m
+            rule = "unchecked" if unchecked else m["ruleId"] or "directive"
+            # The operator chose `warn` for this rule, so it must not get a severity that blocks a PR.
+            level = "error" if m["severity"] == 2 else "note"
+            yield Problem(file["filePath"], m.get("line", 0), level, rule, m["message"])
+
+
 @dataclass(frozen=True)
 class Tool:
     command: tuple[str, ...]
@@ -88,6 +119,13 @@ class Tool:
     diff_only: bool = False  # True when the added lines are enough. GitHub does not serve large files.
     unparsed: str = ""  # start of `rule: message` when the tool gave up on a file (regular expression)
     settings: tuple[str, ...] = ()  # files that `files` matches, but that can change what the tool does
+    start_above: bool = False  # True when the tool reads only files below the directory where it starts
+    skip: str = ""  # end of the names that `files` matches, but that are not for this tool
+    by_name: bool = False  # True when `files` matches the file name only. In a path, `*` also matches `/`.
+
+    def reads(self, path: str) -> bool:
+        path = PurePosixPath(path).name if self.by_name else path
+        return any(fnmatchcase(path, p) for p in self.files) and not (self.skip and path.endswith(self.skip))
 
 
 TOOLS = {
@@ -110,6 +148,30 @@ TOOLS = {
         ("*",), category="security", scan_directory=True, diff_only=True,
         settings=(".gitleaks.toml", ".gitleaksignore"),
     ),
+    "ruff": Tool(
+        (
+            "ruff", "check", "--isolated", "--no-cache", "--output-format", "sarif",
+            # Rules that find defects. Style depends on the settings of the project, and Iris does not read them.
+            "--select", "E9,E722,F,B,PLE,ASYNC,W605", "--ignore", "B904,B905",
+        ),
+        ("*.py", "*.pyi"), unparsed="invalid-syntax:",
+    ),
+    "hadolint": Tool(
+        ("hadolint", "--no-fail", "-f", "sarif"), _DOCKERFILES, unparsed="DL1000:", skip=".dockerignore",
+        by_name=True,
+    ),
+    "semgrep": Tool(
+        (
+            "semgrep", "scan", "--json", "--quiet", "--metrics", "off", "--disable-version-check", "--disable-nosem",
+            "--max-target-bytes", "0",  # semgrep skips a larger file and does not say so
+            "--config", CONFIG,
+        ),
+        _CODE, parse_semgrep, category="security", unparsed="unchecked:",
+    ),
+    "eslint": Tool(
+        ("eslint", "--format", "json", "--config", CONFIG),  # with `--config`, ESLint looks for no other settings
+        ("*.js", "*.mjs", "*.cjs"), parse_eslint, unparsed="unchecked:", start_above=True,
+    ),
 }
 
 
@@ -119,7 +181,11 @@ def tool_for(linter: LinterConfig) -> Tool:
             linter.command, linter.files, category=linter.category or "pattern",
             settings=("eslint.config.*", ".eslintrc.*"),
         )
-    return TOOLS[linter.name]
+    tool = TOOLS[linter.name]
+    if linter.config:
+        command = tuple(linter.config if part == CONFIG else part for part in tool.command)
+        return replace(tool, command=command, files=linter.files or tool.files)
+    return tool
 
 
 def check_linters(linters: tuple[LinterConfig, ...]) -> None:
@@ -127,6 +193,11 @@ def check_linters(linters: tuple[LinterConfig, ...]) -> None:
     for linter in linters:
         if not linter.command and linter.name not in TOOLS:
             raise ValueError(f"Unknown linter {linter.name!r}: use {', '.join(TOOLS)}, or set `command` and `files`")
+        wants_config = not linter.command and CONFIG in TOOLS[linter.name].command
+        if wants_config != bool(linter.config):
+            raise ValueError(f"Linter {linter.name!r} {'needs' if wants_config else 'does not use'} `config`")
+        if linter.config and not (os.path.isabs(linter.config) and os.path.isfile(linter.config)):
+            raise ValueError(f"Linter {linter.name!r}: `config` must be the full path of a file")
         program = tool_for(linter).command[0]
         if "/" in program and not program.startswith("/"):
             raise ValueError(f"Linter {linter.name!r}: write the full path of {program!r}")
@@ -158,9 +229,10 @@ def _run(tool: Tool, base: Path, root: Path, files: dict[str, int]) -> tuple[lis
     """
     empty = base / "empty"
     empty.mkdir()
+    start = base if tool.start_above else empty
     raw, code = bounded_output(
         [*tool.command, *([str(root)] if tool.scan_directory else [f"{root}/{p}" for p in files])],
-        env=secrets.scrubbed_env(extra={"HOME": str(empty)}), limit=MAX_OUTPUT_BYTES, timeout=TIMEOUT_S, cwd=empty,
+        env=secrets.scrubbed_env(extra={"HOME": str(empty)}), limit=MAX_OUTPUT_BYTES, timeout=TIMEOUT_S, cwd=start,
     )
     if len(raw) > MAX_OUTPUT_BYTES:
         raise ValueError("too much output")
@@ -171,7 +243,7 @@ def _run(tool: Tool, base: Path, root: Path, files: dict[str, int]) -> tuple[lis
     for problem in tool.parse(json.loads(raw)):
         # A SARIF path is a URI, but some tools do not encode it. A real `%69` in a name must not hide a result.
         names = {
-            os.path.normpath(empty / name.removeprefix("file://")).removeprefix(f"{root}/")
+            os.path.normpath(start / name.removeprefix("file://")).removeprefix(f"{root}/")
             for name in (problem.path, unquote(problem.path))
         } & set(files)
         if len(names) != 1:
@@ -179,7 +251,7 @@ def _run(tool: Tool, base: Path, root: Path, files: dict[str, int]) -> tuple[lis
             continue
         path = names.pop()
         if tool.unparsed and re.match(tool.unparsed, f"{problem.rule}: {problem.message}"):
-            notes.add(f"could not parse {path}")
+            notes.add(f"could not check {path}")
         elif problem.line > files[path] or (problem.line < 1 and problem.level == "error"):
             notes.add(f"a result names an unknown line of {path}")
         found.append(problem._replace(path=path))
@@ -244,7 +316,7 @@ def run_linters(
             base = Path(directory).resolve()
             root, files = base / "files", {}
             for path in changed:
-                if not any(fnmatchcase(path, pattern) for pattern in tool.files):
+                if not tool.reads(path):
                     continue
                 try:
                     if any(fnmatchcase(PurePosixPath(path).name.casefold(), name) for name in tool.settings):

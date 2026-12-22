@@ -180,7 +180,7 @@ The [review pipeline](agents/iris/watcher/review_runner.py), [verdict rules](cor
 | Python | Missing HTTP timeouts, disabled TLS verification, unbounded retries and sensitive logging | [AST analyzer](agents/iris/analyzers/python_analyzer.py) |
 | JavaScript and TypeScript | Unguarded state transitions, monetary defaults and keyboard focus | [JS/TS analyzer](agents/iris/analyzers/js_ts_analyzer.py) |
 | Java, Kotlin, TypeScript and TSX | Local aliases that carry sensitive values into logs or monetary values through floating point | [Optional data flow analysis](agents/iris/analyzers/flow.py) |
-| Shell scripts, GitHub Actions workflows, JavaScript and secrets | Results of `shellcheck`, `actionlint`, `biome` and `gitleaks` on the added lines. Any tool that prints SARIF can join them. | [Optional linters](docs/linters.md) |
+| Shell scripts, GitHub Actions workflows, JavaScript, Python, Docker files and secrets | Results of `shellcheck`, `actionlint`, `biome`, `ruff`, `eslint`, `hadolint`, `semgrep` and `gitleaks` on the added lines. Any tool that prints SARIF can join them. | [Optional linters](docs/linters.md) |
 | API contracts | Removed fields and incompatible values required by a declared consumer in another repository | [Consumer requirements](docs/review-intelligence.md#check-source-and-consumer-dependencies) |
 
 Copy [the example rules](config/preflight.example.yml) to `config/preflight.yml` to customize the checks. YAML configuration requires `python -m pip install -e ".[yaml]"`. Full-file data flow analysis also requires the `semantic` extra and a source snapshot.
@@ -268,7 +268,7 @@ In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-s
 | --- | --- |
 | Choose review engines | [Anthropic, OpenAI, OpenRouter, Gemini and Ollama](docs/llm-providers.md) · [Open Code Review and deep audits](docs/review-layers.md) |
 | Follow a PR from commit to commit | [Repository context, follow-up and comments](docs/pull-request-reviews.md) |
-| Add linters | [shellcheck, actionlint, biome, gitleaks and SARIF tools](docs/linters.md) |
+| Add linters | [Eight built-in linters and SARIF tools](docs/linters.md) |
 | React at once | [GitHub webhook](docs/webhook.md) |
 | Tune review behavior | [Cost routing, local feedback and contracts](docs/review-intelligence.md) · [Custom rules](config/preflight.example.yml) |
 | Run a service | [Operations](docs/production.md) · [Docker](deploy/Dockerfile) · [systemd](deploy/iris.service) · [Grafana dashboard](deploy/iris-dashboard.json) |
