@@ -63,10 +63,14 @@ def _token_env(token: str) -> dict[str, str]:
     }
 
 
-def open_commit(git_dir: Path, remote: str, sha: str, *, token: str = "") -> RepoReader:
-    """Fetch exactly `sha` into the bare cache at `git_dir` when it is missing, then open it."""
+def check_sha(sha: str) -> None:
     if not _SHA_RE.fullmatch(sha):
         raise ValueError("A full commit SHA is required")
+
+
+def open_commit(git_dir: Path, remote: str, sha: str, *, token: str = "") -> RepoReader:
+    """Fetch exactly `sha` into the bare cache at `git_dir` when it is missing, then open it."""
+    check_sha(sha)
     with claude_cli.clone_lock(git_dir):
         if not (git_dir / "HEAD").exists():
             git_dir.mkdir(parents=True, exist_ok=True)
@@ -101,8 +105,7 @@ class RepoReader:
     def _is_dir(self, path: str) -> bool:
         return any(name.startswith(f"{path}/") for name in self._files)
 
-    def read(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
-        """Return numbered lines of one text file."""
+    def _content(self, path: str) -> bytes:
         entry = self._files.get(path)
         if entry is None:
             raise FileNotFoundError("No readable file at this path in this commit")
@@ -112,7 +115,15 @@ class RepoReader:
         raw = _git(self.git_dir, "cat-file", "blob", blob)
         if b"\0" in raw:
             raise ValueError("File is binary")
-        lines = raw.decode("utf-8", "replace").splitlines()
+        return raw
+
+    def source(self, path: str) -> str:
+        """Return one whole text file for Stage 0, decoded like `GitHubApp.get_source`."""
+        return self._content(path).decode("utf-8-sig")
+
+    def read(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        """Return numbered lines of one text file."""
+        lines = self._content(path).decode("utf-8", "replace").splitlines()
         first = max(1, int(start_line))
         last = min(len(lines), int(end_line) if end_line else len(lines), first + MAX_READ_LINES - 1)
         shown: list[str] = []

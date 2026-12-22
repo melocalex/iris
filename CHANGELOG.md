@@ -24,6 +24,11 @@
 - New metric: `iris_dismissals_total`.
 ### Walkthrough ([guide](docs/pull-request-reviews.md#walkthrough))
 - `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
+### Complete coverage over MCP ([guide](docs/openbot.md#let-iris-read-the-changed-files))
+- `preflight_pr` and `validate_review` accept `repo` and `head_sha`, and read the changed files at that commit. Before, a Python change inside a function was often a coverage gap, so the verdict was `inconclusive`. The operator lists the repositories in `IRIS_MCP_REPOS`.
+- The MCP tools accept a diff of up to 96,000 characters. The limit was 12,000.
+- **Remarks:** the new field `review_notes` holds remarks such as "did not run the PR code". Before, models wrote them in `coverage_notes`, where each entry makes coverage `partial`. That rule does not change.
+- **Action needed:** set `IRIS_MCP_REPOS`, restart the MCP server, and copy `openbot/AGENTS.md` again if your host holds a copy.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.

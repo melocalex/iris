@@ -51,6 +51,8 @@ Env overrides: `IRIS_REVIEW_LAYERS=ocr,llm`, `IRIS_REVIEW_DEEP_ENGINES=antigravi
   picks a label.
 - **A layer that was planned but produced nothing** (tool missing, error, quota, every deep engine
   failed) makes coverage `partial`, so the verdict cannot be `clean`.
+- **A remark is not a gap.** An entry in `coverage_notes` makes coverage `partial`. An entry in `review_notes`, for
+  example "did not run the PR code", is only shown.
 - **Stage 0 alone is never `clean`.** With zero alerts it is `inconclusive` (no operator approval
   prompt); with alerts, they become findings and set the verdict.
 - **No Stage 0 finding is dropped.** `validate_review_dict(stage0_alerts=...)` adds every Stage 0 alert

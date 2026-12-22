@@ -6,7 +6,8 @@
       "env": {
         "PYTHONPATH": ".",
         "IRIS_MCP_OWNER_ID": "your-chat-user-id",
-        "IRIS_DB_PATH": "store/iris.db"
+        "IRIS_DB_PATH": "store/iris.db",
+        "IRIS_MCP_REPOS": "your-org/your-repo"
       }
     }
   }

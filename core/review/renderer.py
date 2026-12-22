@@ -90,6 +90,8 @@ def render_github_review(review: ReviewResult, *, body_findings: list[Finding] |
     meta = [f"Coverage: {review.coverage}"]
     if review.coverage_notes:
         meta.append(f"not read: {', '.join(review.coverage_notes)}")
+    if review.review_notes:
+        meta.append(f"notes: {', '.join(map(shield.disarm_title, review.review_notes))}")
     if review.capabilities:
         meta.append(f"capabilities: {', '.join(review.capabilities)}")
     if review.unmapped:

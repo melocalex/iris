@@ -12,7 +12,9 @@ Register Iris's deterministic Python harness in `~/.gemini/config/mcp_config.jso
       "command": "/path/to/iris/.venv/bin/python",
       "args": ["-m", "core.mcp_server"],
       "env": {
-        "PYTHONPATH": "/path/to/iris"
+        "PYTHONPATH": "/path/to/iris",
+        "IRIS_MCP_REPOS": "your-org/your-repo",
+        "IRIS_CLONES_DIR": "/path/to/iris/store/clones"
       }
     }
   }

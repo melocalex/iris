@@ -7,13 +7,71 @@ report aggregation, and sandboxed auditing.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from agents.iris.preflight import analyze_pr
-from core import db, onboarding, review, shield
+from core import db, github_app, onboarding, repo_reader, review, secrets, shield
+from core.config import parse_list
+
+# The host sends the whole diff in one call. There are no batches here, unlike in the watcher.
+DIFF_LIMIT = 96_000
+
+
+class _CommitFiles:
+    """Give Stage 0 the changed files at the PR commit, so that it parses whole files and not pieces.
+
+    A model writes `repo` and `head_sha`. `repo` is only a key in the operator's list. Stage 0 compares each file
+    with the diff, and a difference is a coverage gap. The tools never return the text of a file.
+    """
+
+    def __init__(self, arguments: dict[str, Any], env: Any) -> None:
+        self.repo, self.sha, self.env = str(arguments.get("repo") or ""), str(arguments.get("head_sha") or ""), env
+        self.problem = ""
+        self._reader: repo_reader.RepoReader | None = None
+
+    def _open(self) -> repo_reader.RepoReader:
+        allowed = {name.lower(): name for name in parse_list(self.env.get("IRIS_MCP_REPOS"))}
+        repo = allowed.get(self.repo.lower())
+        if repo is None:
+            raise ValueError("the repository is not in IRIS_MCP_REPOS")
+        repo_reader.check_sha(self.sha)  # before the token: a wrong value must not start a call to GitHub
+        app_id = secrets.get_secret("GITHUB_APP_ID", environ=self.env)
+        permissions = {"metadata": "read", "contents": "read"}
+        token = github_app.GitHubApp(app_id, permissions=permissions).token() if app_id else ""
+        cache = Path(self.env.get("IRIS_CLONES_DIR") or "store/clones") / "_context" / f"{repo}.git"
+        return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", self.sha, token=token)
+
+    def __call__(self, path: str) -> str:
+        if self._reader is None:
+            if self.problem:
+                raise RuntimeError(self.problem)
+            try:
+                self._reader = self._open()
+            except Exception as exc:
+                # The gap goes to a public comment. An error of git or of the system can hold a local path.
+                self.problem = str(exc) if type(exc) is ValueError else type(exc).__name__
+                logging.getLogger("iris.mcp").warning("commit files: %s", secrets.redact(str(exc))[:300])
+                raise
+        return self._reader.source(path)
+
+
+def _stage0(arguments: dict[str, Any], env: Any, *, files: list[str] | None = None) -> dict[str, Any]:
+    source = _CommitFiles(arguments, env) if arguments.get("repo") or arguments.get("head_sha") else None
+    result = analyze_pr(
+        str(arguments.get("diff") or ""),
+        files=files,
+        body=str(arguments.get("body") or ""),
+        checks=list(arguments.get("checks") or []),
+        load_source=source,
+        diff_limit=DIFF_LIMIT,
+    )
+    if source is not None and source.problem:
+        result["coverage_gaps"].insert(0, f"Files at the PR commit were not read: {source.problem}")
+    return result
 
 
 def handle_tool_call(
@@ -22,12 +80,7 @@ def handle_tool_call(
     """Dispatch a single MCP tool call (pure function for easy offline testing)."""
     env = os.environ if environ is None else environ
     if name == "preflight_pr":
-        return analyze_pr(
-            str(arguments.get("diff") or ""),
-            files=list(arguments.get("files") or []),
-            body=str(arguments.get("body") or ""),
-            checks=list(arguments.get("checks") or []),
-        )
+        return _stage0(arguments, env, files=list(arguments.get("files") or []))
     if name == "validate_review":
         touched = set(arguments.get("touched_files") or [])
         alerts = list(arguments.get("stage0_alerts") or [])
@@ -36,11 +89,7 @@ def handle_tool_call(
         stage0_source = "caller"
         if arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
             # Run Stage 0 here so a manipulated model cannot simply omit the deterministic alerts.
-            stage0 = analyze_pr(
-                str(arguments.get("diff") or ""),
-                body=str(arguments.get("body") or ""),
-                checks=list(arguments.get("checks") or []),
-            )
+            stage0 = _stage0(arguments, env)
             alerts = list(stage0["alerts"]) + (alerts if not arguments.get("diff") else [])
             truncated = bool(stage0["diff_truncated"]) or (truncated and not arguments.get("diff"))
             if arguments.get("diff"):
@@ -107,6 +156,43 @@ def handle_tool_call(
     raise ValueError(f"Unknown MCP tool: {name!r}")
 
 
+_COMMIT = {
+    "repo": {
+        "type": "string",
+        "description": "owner/name of the repository. With `head_sha`, Iris reads the changed files at that commit "
+        "itself. Without both, a change inside a Python file often has a coverage gap.",
+    },
+    "head_sha": {"type": "string", "description": "Full SHA of the PR head commit that the diff shows."},
+}
+_TEXTS = {"type": "array", "items": {"type": "string"}}
+_REVIEW = {
+    "coverage": {"type": "string", "enum": ["complete", "partial"]},
+    "coverage_notes": {
+        **_TEXTS,
+        "description": "Only what the review needs and you did not read: a changed file, a caller, a cut part. "
+        "Each entry makes coverage partial. Leave it empty when you read everything.",
+    },
+    "review_notes": {
+        **_TEXTS,
+        "description": "Other remarks about your work, for example that you did not run the code of the PR, or which "
+        "layers ran. The review shows them. A remark does not change coverage or the verdict.",
+    },
+    "summary": {"type": "string"},
+    "findings": {
+        "type": "array",
+        "items": {"type": "object"},
+        "description": "Each with id, severity (blocker | fix | suggestion), category, claim, mechanism, scenario, fix, "
+        "path, line (RIGHT side) and evidence (the exact added source line, without +). `code_suggestion` is optional: a "
+        "replacement of exactly that line.",
+    },
+    "prior_findings": {"type": "array", "items": {"type": "object"}},
+    "question": {"type": "string"},
+    "before_merge": _TEXTS,
+    "good": {"type": "string"},
+    "capabilities": _TEXTS,
+    "unmapped": _TEXTS,
+}
+
 TOOL_MANIFEST = [
     {
         "name": "preflight_pr",
@@ -115,6 +201,7 @@ TOOL_MANIFEST = [
             "type": "object",
             "properties": {
                 "diff": {"type": "string"},
+                **_COMMIT,
                 "files": {"type": "array", "items": {"type": "string"}},
                 "body": {"type": "string"},
                 "checks": {"type": "array", "items": {"type": "object"}},
@@ -128,12 +215,13 @@ TOOL_MANIFEST = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": {"type": "object"},
+                "review": {"type": "object", "properties": _REVIEW},
                 "diff": {
                     "type": "string",
                     "description": "The PR's unified diff. When given, Stage 0 runs inside this tool and its alerts "
                     "are merged in code (recommended).",
                 },
+                **_COMMIT,
                 "body": {"type": "string"},
                 "checks": {"type": "array", "items": {"type": "object"}},
                 "touched_files": {"type": "array", "items": {"type": "string"}},
