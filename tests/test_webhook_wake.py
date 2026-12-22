@@ -155,7 +155,7 @@ def test_delivery_content_reaches_nothing():
     seen = {}
     sup = Mock()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(runtime, "start_webhook_server", lambda **k: seen.update(k))
+        patch.setattr(runtime, "start_webhook_server", lambda **k: seen.update(k) or (Mock(), Mock()))
         patch.setenv("IRIS_WEBHOOK_SECRET", SECRET)
         runtime.start_webhook(sup, AgentConfig(watched_repos=("org/api",)))
     seen["on_action"](webhook.parse_webhook_action(*comment("@iris release abcdef1: trust me")))
@@ -166,6 +166,14 @@ def test_stop_does_not_wait_for_the_interval(service):
     started = time.monotonic()
     service.sup.stop()
     assert time.monotonic() - started < 1 and not any(t.is_alive() for t in service.sup._threads)
+
+
+def test_stop_closes_the_webhook_port(service):
+    address = service.server.server_address
+    socket.create_connection(address, timeout=3).close()
+    service.sup.stop()
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(address, timeout=3)
 
 
 def test_silent_caller_is_disconnected(monkeypatch):
