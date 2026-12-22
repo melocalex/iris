@@ -227,7 +227,7 @@ def collect(
         for number, sha, comment, note in released:
             mem.event(
                 "review_released",
-                {"repo": repo, "pr_number": number, "head_sha": sha, "reason": note[:500]},
+                {"repo": repo, "pr_number": number, "head_sha": sha, "reason": shield.mask_pii(note)[:500]},
                 actor=_login(comment),
                 source_type="github:comment",
                 dedup_key=f"release:{repo}:{comment['id']}",
