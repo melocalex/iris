@@ -94,8 +94,11 @@ def test_text_that_stays_in_the_comment_is_clean(path: str, lines: list[str]) ->
     ids=["sql", "js", "prisma"],
 )
 def test_crlf_diff_gives_the_same_alerts_as_lf(path: str, lines: list[str]) -> None:
-    crlf = analyze_pr(_diff(path, *lines, eol="\r\n"))["alerts"]
-    assert crlf and crlf == analyze_pr(_diff(path, *lines))["alerts"]
+    lf = _diff(path, *lines)
+    expected = analyze_pr(lf)["alerts"]
+    assert expected
+    assert analyze_pr(_diff(path, *lines, eol="\r\n"))["alerts"] == expected  # Git writes the headers with LF.
+    assert analyze_pr(lf.replace("\n", "\r\n"))["alerts"] == expected
 
 
 @pytest.mark.parametrize(
@@ -118,3 +121,22 @@ def test_semantic_analysis_of_a_lone_cr_is_a_coverage_gap(tmp_path, path: str, l
 
     assert gaps("\n", lines) == [f"{path}: semantic parse does not support a lone CR"]
     assert gaps("\r\n", [row.replace("\r", " ") for row in lines]) == []
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "diff --git a/api.json b/new.json\nsimilarity index 100%\nrename from api.json\nrename to new.json\n",
+        "diff --git a/api.json b/api.json\ndeleted file mode 100644\n--- a/api.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-{}\n",
+    ],
+    ids=["rename", "delete"],
+)
+def test_crlf_headers_keep_the_contract_checks(tmp_path, header: str) -> None:
+    rules = tmp_path / "preflight.yml"
+    rules.write_text(
+        "contracts:\n  - {provider: o/api, path: api.json, consumer: o/app, consumer_path: c.ts, pointer: /id}\n"
+    )
+    expected = analyze_pr(header, repo="o/api", custom_rules_path=rules)
+    assert "Contract /id is missing" in _messages(expected)[0]
+    crlf = analyze_pr(header.replace("\n", "\r\n"), repo="o/api", custom_rules_path=rules)
+    assert (crlf["alerts"], crlf["coverage_gaps"]) == (expected["alerts"], expected["coverage_gaps"])

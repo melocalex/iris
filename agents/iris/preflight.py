@@ -68,7 +68,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
 
 def _added_lines(diff_block: str) -> str:
     return "\n".join(
-        line[1:].rstrip("\r")
+        line[1:]
         for line in diff_block.split("\n")
         if line.startswith("+") and not line.startswith("+++")
     )
@@ -143,6 +143,7 @@ def analyze_pr(
     sql_cfg = rules_cfg.get("sql") or {}
 
     for block in re.split(r"(?m)^(?=diff --git )", diff or ""):
+        block = block.replace("\r\n", "\n")
         path = git_path(block.partition("\n")[0])
         if not path:
             continue
