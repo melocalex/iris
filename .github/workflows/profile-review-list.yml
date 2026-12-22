@@ -30,16 +30,17 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          result=1
           # GitHub search can find a new review late, and another run can push first. Try four times.
           for wait in 0 10 20 30; do
+            result=1
             sleep "$wait"
-            git fetch -q origin main
+            git fetch -q origin main || continue
             git checkout -q -B main FETCH_HEAD
             python3 iris/feed.py || continue
             git diff --quiet README.md || git commit -q -m "Update Iris review feed" README.md
             git push -q origin main || continue
+            if grep -q "pullrequestreview-$REVIEW_ID" README.md; then exit 0; fi
             result=0
-            if grep -q "pullrequestreview-$REVIEW_ID" README.md; then break; fi
           done
+          echo "::warning::The list does not show review $REVIEW_ID."
           exit "$result"
