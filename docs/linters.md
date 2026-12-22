@@ -89,7 +89,7 @@ The PR author controls the files that a linter reads.
 | Attempt | Result |
 | --- | --- |
 | Add linter settings to the PR, such as `biome.json` or `.gitleaksignore`. | The linter reads a new directory with only the changed files of its types. The settings are not there. |
-| Add a file that the linter loads as settings or code. | Iris does not give settings of `gitleaks` or ESLint to the linter. The file is a coverage gap. No linter starts in the directory of the changed files. |
+| Add a file that the linter loads as settings or code. | Iris does not give settings of `gitleaks` to `gitleaks`, or settings of ESLint to a custom tool. The file is a coverage gap. The built-in `eslint` checks a settings file as code, and uses only your `config`. No linter starts in the directory of the changed files. |
 | Read the secrets of Iris. | The linter gets a short list of environment variables without secrets, and an empty home directory. |
 | Stop the linter, or make it slow. | A failure, 60 seconds or 5 MB of output is a coverage gap. The review is then never `clean`. |
 | Hide a result with a strange file name or line break. | A result that matches no file or line, or a source with unusual line breaks, is a coverage gap. |
