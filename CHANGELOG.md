@@ -13,6 +13,8 @@
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
 ### External linters ([guide](docs/linters.md))
 - `review.linters` (off by default) runs `shellcheck`, `actionlint`, `biome`, `gitleaks` or any tool that prints SARIF on the changed files. Results are Stage 0 alerts on added lines. A linter that does not finish is a coverage gap. Linter settings in the PR have no effect.
+- Four more built-in linters: `ruff`, `hadolint`, `semgrep` and `eslint`. The last two need `config`, the full path of your rules file.
+- Docs: the old example for `semgrep` let a `nosem` comment hide a result, and the old advice for ESLint checked no file. Use the built-in linters instead.
 - **Behavior change:** Iris no longer posts the same Stage 0 comments again for each commit. The later reviews list them in the body.
 ### Webhook ([guide](docs/webhook.md))
 - `review.webhook` (off by default): signed GitHub events wake the watcher, so Iris reacts in seconds. A delivery starts a sweep and nothing else. The sweep reads all facts from the GitHub API. Needs `IRIS_WEBHOOK_SECRET`.

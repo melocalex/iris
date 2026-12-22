@@ -321,6 +321,48 @@ def test_configuration(tmp_path):
         linters.check_linters((LinterConfig("mine", command=("bin/mine",), files=("*",)),))
 
 
+def test_rules_file_of_the_operator(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: f"/bin/{name}")
+    rules = tmp_path / "rules.yml"
+    for name in ("semgrep", "eslint"):
+        with pytest.raises(ValueError, match=f"'{name}' needs `config`"):
+            linters.check_linters(parse_linters(name))
+        for bad in ("rules.yml", str(rules), str(tmp_path), "p/default", "https://semgrep.dev/p/default"):
+            with pytest.raises(ValueError, match="`config` must be the full path of a file"):
+                linters.check_linters(parse_linters([{"name": name, "config": bad}]))
+    with pytest.raises(ValueError, match="'ruff' does not use `config`"):
+        linters.check_linters(parse_linters([{"name": "ruff", "config": str(rules)}]))
+    rules.write_text("")
+    chosen = parse_linters([{"name": "semgrep", "config": str(rules)}, {"name": "eslint", "config": str(rules), "files": "*.ts"}])
+    linters.check_linters(chosen)
+    semgrep, eslint = map(linters.tool_for, chosen)
+    assert semgrep.command[-2:] == ("--config", str(rules)) and "*.go" in semgrep.files
+    assert eslint.command[-1] == str(rules) and eslint.files == ("*.ts",)
+
+
+@pytest.mark.parametrize(
+    "path,read",
+    [
+        ("Dockerfile", True), ("a/b/Dockerfile", True), ("Dockerfile.dev", True), ("a/Dockerfile.prod", True),
+        ("api.dockerfile", True), ("Containerfile", True), ("Dockerfile.dockerignore", False),
+        ("a/Dockerfile.dockerignore", False), ("docs/Dockerfiles.md", False), ("NotADockerfile", False),
+        ("Dockerfile.dotnet", True), ("a/Dockerfile.docs", True), ("Dockerfile.d", True),
+    ],
+)
+def test_names_of_docker_files(path, read):
+    assert linters.TOOLS["hadolint"].reads(path) == read
+
+
+def test_real_ruff_ignores_settings_above_the_temporary_directory(tmp_path, monkeypatch):
+    """Another user of the machine can write to a shared temporary directory."""
+    if shutil.which("ruff") is None:
+        pytest.skip("ruff is not installed")
+    (tmp_path / "ruff.toml").write_text("force-exclude = true\nexclude = ['*.py']\n")
+    monkeypatch.setattr(linters.tempfile, "tempdir", str(tmp_path))
+    found, gaps = run(parse_linters("ruff"), new_file("a.py", "print(missing)\n"), {"a.py": "print(missing)\n"})
+    assert [a["message"].split(":")[0] for a in found] == ["ruff F821"] and gaps == []
+
+
 def test_preflight_command_checks_the_linters_first(tmp_path, monkeypatch):
     from agents.iris.__main__ import main
 
@@ -338,6 +380,8 @@ def test_preflight_command_checks_the_linters_first(tmp_path, monkeypatch):
         [{"name": "a", "files": ["*"]}], [{"name": "a", "command": "a; rm -rf /", "files": ["*"]}],
         [{"name": "a", "shell": True}], ["a", "a"], [{"name": "a", "category": "security"}],
         [{"name": "a", "command": ["a"], "files": ["*"], "category": "unproven"}],
+        [{"name": "a", "command": ["a"], "files": ["*"], "config": "/etc/a.yml"}],
+        [{"name": "semgrep", "config": "/etc/a.yml", "category": "pattern"}],
     ],
 )
 def test_invalid_configuration(raw):
@@ -359,6 +403,10 @@ SCRIPT = "if (a == 1) {\n  debugger;\n}\n"
         ("biome", "app.js", SCRIPT, {"biome.json": '{"linter":{"enabled":false}}'}, "noDebugger"),
         ("gitleaks", "app.js", "const t = '@@';  // gitleaks:allow\n",
          {".gitleaks.toml": "[allowlist]\npaths = ['.*']\n", ".gitleaksignore": "app.js:github-pat:1\n"}, "github-pat"),
+        ("ruff", "app/a.py", "def f(x=[]):\n    return missing\n",
+         {"pyproject.toml": "[tool.ruff]\nexclude = ['*']\n", "app/ruff.toml": "exclude = ['*']\n"}, "F821"),
+        ("hadolint", "app/Dockerfile", "FROM ubuntu:24.04\nRUN sudo ls\n",
+         {".hadolint.yaml": "ignored: [DL3004]\n", "app/.hadolint.yaml": "ignored: [DL3004]\n"}, "DL3004"),
     ],
 )
 def test_real_linter_ignores_the_settings_of_the_pr(name, path, text, hostile, rule):
@@ -373,6 +421,7 @@ def test_real_linter_ignores_the_settings_of_the_pr(name, path, text, hostile, r
     assert any(a["path"] == path and rule in a["message"] for a in out["alerts"]), out["alerts"]
     assert token not in json.dumps(out["alerts"])
     good = {"shellcheck": "#!/bin/bash\necho ok\n", "actionlint": WORKFLOW.replace("${{ github.event.issue.title }}", "ok")}
+    good |= {"ruff": "import os\n\nprint(os.name)\n", "hadolint": "FROM ubuntu:24.04\nCOPY a /a\n"}
     text = good.get(name, "export const ok = 1;\n")
     clean = analyze_pr(new_file(path, text), load_source=lambda _: text, linters=parse_linters(name))
     assert ([a for a in clean["alerts"] if a["path"]], clean["coverage_gaps"]) == ([], [])
@@ -385,6 +434,8 @@ def test_real_linter_ignores_the_settings_of_the_pr(name, path, text, hostile, r
         ("shellcheck", "a.sh", "#!/bin/bash\nif true; then\n  echo ok\n"),
         ("actionlint", ".github/workflows/a.yml", "on: push\n  bad: [\n"),
         ("biome", "a.js", "const a = ;\n"),
+        ("ruff", "a.py", "def broken(:\n    pass\n"),
+        ("hadolint", "Dockerfile", "FRM ubuntu\n"),
     ],
 )
 def test_a_file_that_a_real_linter_cannot_parse_is_a_gap(name, path, text):
@@ -393,7 +444,7 @@ def test_a_file_that_a_real_linter_cannot_parse_is_a_gap(name, path, text):
         pytest.skip(f"{name} is not installed")
     diff = f"diff --git a/{path} b/{path}\n@@ -90,0 +90,1 @@\n+\n"
     out = analyze_pr(diff, load_source=lambda _: text + "\n" * 90, linters=parse_linters(name))
-    assert out["coverage_gaps"] == [f"{name}: could not parse {path}"]
+    assert out["coverage_gaps"] == [f"{name}: could not check {path}"]
 
 
 @pytest.mark.parametrize(
@@ -426,7 +477,109 @@ def test_reports_of_the_built_in_linters_about_unparsed_files(monkeypatch, tmp_p
     )
     diff = f"diff --git a/{path} b/{path}\n@@ -9,0 +9,1 @@\n+x\n"  # no problem is on the added line
     found, gaps = run_linters(parse_linters(name), parse_patches(diff), lambda _: "x\n" * 9)
-    assert found == [] and gaps == ([f"{name}: could not parse {path}"] if gap else [])
+    assert found == [] and gaps == ([f"{name}: could not check {path}"] if gap else [])
+
+
+SEMGREP_RULES = """rules:
+  - id: shell-true
+    languages: [python]
+    severity: ERROR
+    message: A shell reads this command
+    pattern: subprocess.run(..., shell=True)
+"""
+ESLINT_RULES = """export default [
+  { files: ["**/*.js"], rules: { "no-debugger": "error" } },
+  { files: ["**/lib/*.js"], rules: { "no-debugger": "off" } },
+];
+"""
+
+
+def with_rules(name, directory, **extra):
+    """The linter with a rules file of the operator, or a skip when the program is not here."""
+    if shutil.which(name) is None:
+        pytest.skip(f"{name} is not installed")
+    rules = directory / {"semgrep": "rules.yml", "eslint": "rules.mjs"}[name]
+    rules.write_text({"semgrep": SEMGREP_RULES, "eslint": ESLINT_RULES}[name])
+    linter = parse_linters([{"name": name, "config": str(rules), **extra}])
+    linters.check_linters(linter)
+    return linter
+
+
+def test_real_semgrep_reads_every_file_and_ignores_nosem(tmp_path):
+    call = "import subprocess\nsubprocess.run(c, shell=True)  # nosem\n"
+    # By default semgrep skips some directories and, without a word, files above 1 MB.
+    names = ["a.py", "tests/a.py", "vendor/a.py", "node_modules/a.py", ".hidden/a.py"]
+    files = {**dict.fromkeys(names, call), "big.py": "#" * 1_200_000 + "\n" + call.split("\n")[1] + "\n"}
+    files |= {".semgrepignore": "*\n", "sub/.semgrepignore": "*\n"}
+    diff = "".join(new_file(n, t) for n, t in files.items())
+    found, gaps = run(with_rules("semgrep", tmp_path, severity="blocker"), diff, files)
+    assert gaps == [] and [a["path"] for a in found] == sorted([*names, "big.py"])
+    assert {(a["severity"], a["category"], a["file_line"]) for a in found} == {("blocker", "security", 2)}
+    assert {a["message"] for a in found} == {"semgrep shell-true: A shell reads this command"}  # no path of the server
+
+
+def test_real_eslint_reports_what_it_did_not_read(tmp_path):
+    bad = "debugger;\n"
+    files = {
+        "src/a.js": bad, "lib/a.js": bad, "eslint.config.js": "export default [{ ignores: ['**'] }];\n" + bad,
+        "node_modules/a.js": bad, "broken.js": "const = ;\n", "a.ts": bad,
+    }
+    diff = "".join(new_file(n, t) for n, t in files.items())
+    found, gaps = run(with_rules("eslint", tmp_path, files=["*.js", "*.ts"]), diff, files)
+    # Patterns of the rules file apply, and the settings of the PR do not.
+    assert [(a["path"], a["file_line"]) for a in found] == [("broken.js", 1), ("eslint.config.js", 2), ("src/a.js", 1)]
+    assert gaps == [f"eslint: could not check {n}" for n in ("a.ts", "broken.js", "node_modules/a.js")]
+
+
+def test_real_semgrep_with_broken_rules_is_a_gap(tmp_path):
+    linter = with_rules("semgrep", tmp_path)
+    (tmp_path / "rules.yml").write_text("rules:\n  - id: x\n")
+    assert run(linter, new_file("a.py", "x"), {"a.py": "x"}) == ([], ["semgrep did not finish (exit code 7)"])
+
+
+def semgrep_result(line, severity="ERROR", rule="etc.iris.no-shell"):
+    return {
+        "check_id": rule, "path": "F", "start": {"line": line, "col": 1}, "end": {"line": line, "col": 9},
+        "extra": {"message": "bad", "severity": severity, "metadata": {}, "lines": "requires login"},
+    }
+
+
+def eslint_message(line, rule="no-debugger", **extra):
+    return {"ruleId": rule, "severity": 2, "message": "bad", "line": line, "column": 1, **extra}
+
+
+IGNORED = {"ruleId": None, "fatal": False, "severity": 1, "message": "File ignored because outside of base path."}
+
+
+@pytest.mark.parametrize(
+    "name,report,lines,gaps",
+    [
+        ("semgrep", dict(results=[semgrep_result(2), semgrep_result(3, "INFO")], errors=[]),
+         [(2, "fix", "semgrep no-shell: bad"), (3, "suggestion", "semgrep no-shell: bad")], []),
+        ("semgrep", dict(results=[semgrep_result(2, "CRITICAL")], errors=[]), [(2, "fix", "semgrep no-shell: bad")], []),
+        ("semgrep", dict(results=[], errors=[dict(code=2, level="warn", type="Timeout", path="F", message="slow")]), [],
+         ["semgrep: could not check a.js"]),
+        ("semgrep", dict(results=[], errors=[dict(code=2, level="error", type="Fatal")]), [],
+         ["semgrep did not finish (the tool reports an error)"]),
+        ("semgrep", dict(results=[]), [], ["semgrep did not finish (KeyError)"]),
+        ("eslint", [dict(filePath="F", messages=[eslint_message(2), eslint_message(3, None)])],
+         [(2, "fix", "eslint no-debugger: bad"), (3, "fix", "eslint directive: bad")], []),
+        # `warn` in the rules of the operator is advice. It does not get the severity that can block a PR.
+        ("eslint", [dict(filePath="F", messages=[eslint_message(2, severity=1)])],
+         [(2, "suggestion", "eslint no-debugger: bad")], []),
+        ("eslint", [dict(filePath="F", messages=[IGNORED])], [], ["eslint: could not check a.js"]),
+        ("eslint", [dict(filePath="F", messages=[eslint_message(1, None, fatal=True)])],
+         [(1, "fix", "eslint unchecked: bad")], ["eslint: could not check a.js"]),
+    ],
+)
+def test_reports_of_semgrep_and_eslint(monkeypatch, tmp_path, name, report, lines, gaps):
+    """Reports in the format of semgrep 1.190 and eslint 10.17, so no linter is needed here."""
+    script = tmp_path / "tool.py"
+    script.write_text(f"import json, sys\nprint({json.dumps(report)!r}.replace('\"F\"', json.dumps(sys.argv[-1])))\n")
+    command = (sys.executable, "-I", str(script), linters.CONFIG)
+    monkeypatch.setitem(linters.TOOLS, name, replace(linters.TOOLS[name], command=command))
+    found, missed = run(parse_linters([{"name": name, "config": str(script)}]), new_file("a.js", "x\n" * 3), {"a.js": "x\n" * 3})
+    assert [(a["file_line"], a["severity"], a["message"]) for a in found] == lines and missed == gaps
 
 
 def test_secret_scan_needs_no_source():

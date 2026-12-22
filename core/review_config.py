@@ -71,31 +71,37 @@ class ReviewLayersConfig:
 
 @dataclass(frozen=True)
 class LinterConfig:
-    """One external linter. With `command`, it is a custom tool that prints a SARIF report."""
+    """One external linter. With `command`, it is a custom tool that prints a SARIF report.
+
+    `semgrep` and `eslint` need `config`, the path of a file with rules. With it, `files` is optional.
+    """
 
     name: str
     severity: str = "fix"  # for errors and warnings; minor problems are always a suggestion
     command: tuple[str, ...] = ()
     files: tuple[str, ...] = ()
     category: str = ""  # of the results of a custom tool, for example `security`
+    config: str = ""
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("review.linters: each linter needs a name")
         if self.severity not in ("blocker", "fix", "suggestion"):
             raise ValueError(f"review.linters: invalid severity {self.severity!r} for {self.name}")
-        if bool(self.command) != bool(self.files):
+        if self.command and self.config:
+            raise ValueError(f"review.linters: put the settings of a custom linter in `command` ({self.name})")
+        if bool(self.command) != bool(self.files) and not self.config:
             raise ValueError(f"review.linters: a custom linter needs both `command` and `files` ({self.name})")
         if self.category and (self.category not in CATEGORIES or self.category == "unproven" or not self.command):
             raise ValueError(f"review.linters: invalid category {self.category!r} for {self.name}")
 
 
 def parse_linters(raw: Any) -> tuple[LinterConfig, ...]:
-    """Parse names (`shellcheck`) and mappings (`{name, severity, command, files, category}`)."""
+    """Parse names (`shellcheck`) and mappings (`{name, severity, command, files, category, config}`)."""
     out: list[LinterConfig] = []
     for item in raw if isinstance(raw, (list, tuple)) else _names(raw):
         entry = item if isinstance(item, dict) else {"name": item}
-        unknown = set(entry) - {"name", "severity", "command", "files", "category"}
+        unknown = set(entry) - {"name", "severity", "command", "files", "category", "config"}
         if unknown:
             raise ValueError(f"review.linters: unknown keys {sorted(map(str, unknown))}")
         if not isinstance(entry.get("command") or [], (list, tuple)):
@@ -107,6 +113,7 @@ def parse_linters(raw: Any) -> tuple[LinterConfig, ...]:
                 command=tuple(str(x) for x in entry.get("command") or ()),
                 files=_names(entry.get("files")),
                 category=str(entry.get("category") or "").strip().lower(),
+                config=str(entry.get("config") or "").strip(),
             )
         )
     if len({linter.name for linter in out}) != len(out):
