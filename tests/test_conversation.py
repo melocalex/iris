@@ -457,6 +457,60 @@ def test_an_answer_to_a_blocker_does_not_hide_advice_on_its_line(tmp_path):
     assert dismiss(lab) == ["open", "open"]
 
 
+def test_an_answer_to_a_released_blocker_does_not_hide_advice_on_its_line(tmp_path):
+    """The comment of a withdrawn blocker is still on the PR."""
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [BLOCKER, {**NIT, "id": "A2"}]}
+    lab.sweep()
+    lab.github.comment(f"@iris release {SHA[:7]}: hotfix", "lead")
+    lab.sweep()
+    assert dismiss(lab) == ["withdrawn", "open"]
+
+
+def test_find_at_needs_the_same_repository_and_a_current_finding(advised):
+    place = (7, SHA, "pay.sh", 1)
+    with closing(db.connect(advised.path)) as conn:
+        repo = conn.execute("SELECT repo FROM review_findings").fetchone()[0]
+        assert feedback.find_at(conn, repo, {place, (7, SHA, None, None)}) == {place: 1}
+        assert feedback.find_at(conn, "other/repo", {place}) == {}
+        conn.execute("UPDATE review_findings SET status = 'resolved'")
+        assert feedback.find_at(conn, repo, {place}) == {}
+        conn.execute("UPDATE review_findings SET status = 'open'")
+        conn.execute("DELETE FROM finding_feedback")  # a finding that cannot receive feedback
+        assert feedback.find_at(conn, repo, {place}) == {}
+
+
+def test_dismissals_of_one_sweep_are_read_together(tmp_path, monkeypatch):
+    lab = Lab(tmp_path / "db")
+    lines = [f"charge({n})" for n in range(4)]
+    diff = "diff --git a/pay.sh b/pay.sh\n@@ -0,0 +1,4 @@\n" + "".join(f"+{x}\n" for x in lines)
+    lab.github.get_pr_diff = lambda *_: diff
+    lab.answer = {"coverage": "complete", "findings": [
+        {**NIT, "id": f"A{n}", "line": n, "evidence": x} for n, x in enumerate(lines, 1)
+    ]}
+    lab.sweep()
+    lab.github.thread = [{**lab.github.thread[0], "id": 200 + n, "original_line": n} for n in range(1, 5)]
+    calls = []
+    find_at, commits = feedback.find_at, lab.github.get_pr_commits
+    monkeypatch.setattr(feedback, "find_at", lambda *a: calls.append("query") or find_at(*a))
+    monkeypatch.setattr(lab.github, "get_pr_commits", lambda *a: calls.append("commits") or commits(*a))
+    for n in range(1, 4):
+        lab.github.comment("@iris dismiss: mail me@example.org", inline_to=200 + n, login="lead")
+    lab.sweep()
+    assert sorted(calls) == ["commits", "query"] and len(lab.events("finding_dismissed")) == 3
+    assert "me@example.org" not in str(lab.events("finding_dismissed"))
+    with closing(db.connect(lab.path)) as conn:
+        rows = conn.execute("SELECT line, status FROM review_findings ORDER BY line").fetchall()
+    assert rows == [(1, "false_positive"), (2, "false_positive"), (3, "false_positive"), (4, "open")]
+
+
+def test_a_refused_dismissal_is_read_once(advised, monkeypatch):
+    advised.github.commits = [commit("lead", "web-flow")]
+    assert dismiss(advised) == ["open"] and len(advised.events("dismissal_refused")) == 1
+    monkeypatch.setattr(advised.github, "list_review_comments", lambda *_: pytest.fail("read again"))
+    advised.sweep()
+
+
 def test_a_blocker_cannot_be_dismissed(lab):
     assert set(dismiss(lab)) == {"open"} and lab.github.statuses[-1][0] == "failure"
     # This person is on the operator's list, and GitHub does not call them a collaborator: no new review either.

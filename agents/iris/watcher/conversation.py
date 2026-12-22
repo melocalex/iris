@@ -16,6 +16,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -113,6 +114,10 @@ def collect(
         }
     seen = {cid for rounds in requests.values() for r in rounds for cid in r["comment_ids"]}
 
+    @cache
+    def commits(number: int) -> list[dict[str, Any]]:
+        return github.get_pr_commits(repo, number)
+
     def current(comment: dict[str, Any], number: int) -> tuple[dict[str, Any], str] | None:
         """The PR and head for a comment that a person wrote after the last review of that head."""
         pr, sha = heads.get(number, ({}, ""))
@@ -167,11 +172,10 @@ def collect(
                 was_edited=comment.get("updated_at") != comment["created_at"],
             )
             # Whoever wrote a commit is an author too, even when another account opened the PR.
-            if ok and not _may_have_written(_login(comment), sha, github.get_pr_commits(repo, number)):
+            if ok and not _may_have_written(_login(comment), sha, commits(number)):
                 released.append((number, sha, comment, note))
 
     replies: dict[int, list[dict[str, Any]]] = {}
-    dismissed: list[tuple[int, int, dict[str, Any], str]] = []
     for comment in inline:
         number = int(str(comment["pull_request_url"]).rsplit("/", 1)[1])
         found = current(comment, number)
@@ -179,34 +183,41 @@ def collect(
             continue
         if comment.get("in_reply_to_id") and found is not None and (may_ask(comment, found[0]) or dismissal(comment)):
             replies.setdefault(number, []).append(comment)
+    threads: list[tuple[int, dict[str, Any], dict[str, Any]]] = []  # PR number, reply, comment of Iris
     for number, new_replies in replies.items():
         # One request for each PR with a new reply: the thread can be older than the time window.
         parents = {c["id"]: c for c in github.list_review_comments(repo, number)}
         for comment in sorted(new_replies, key=lambda c: c["id"]):
             parent = parents.get(comment["in_reply_to_id"])
-            if parent is None or _login(parent).lower() != github.login().lower():
-                continue
-            pr, sha = heads[number]
-            note = dismissal(comment)
-            if note and _login(comment).lower() != _login(pr).lower():
-                # GitHub says where the comment is. No text of a comment selects the finding.
-                with closing(db.connect(db_path)) as conn:
-                    finding = feedback.find_at(
-                        conn, repo, number, parent.get("original_commit_id"), parent.get("path"),
-                        parent.get("original_line"),
-                    )
-                if finding and not _may_have_written(_login(comment), sha, github.get_pr_commits(repo, number)):
-                    dismissed.append((number, finding, comment, note))
-                    continue
-            if not may_ask(comment, pr):
-                continue
+            if parent is not None and _login(parent).lower() == github.login().lower():
+                threads.append((number, comment, parent))
+
+    def place(number: int, parent: dict[str, Any]) -> tuple[Any, ...]:
+        """GitHub says where the comment is. No text of a comment selects the finding."""
+        return number, parent.get("original_commit_id"), parent.get("path"), parent.get("original_line")
+
+    findings: dict[tuple[Any, ...], int] = {}
+    if places := {place(number, parent) for number, comment, parent in threads if dismissal(comment)}:
+        with closing(db.connect(db_path)) as conn:
+            findings = feedback.find_at(conn, repo, places)
+    dismissed: list[tuple[int, int, dict[str, Any], str]] = []
+    refused: list[tuple[int, dict[str, Any]]] = []
+    for number, comment, parent in threads:
+        pr, sha = heads[number]
+        author, note = _login(comment), dismissal(comment)
+        finding = findings.get(place(number, parent)) if note and author.lower() != _login(pr).lower() else None
+        if finding and not _may_have_written(author, sha, commits(number)):
+            dismissed.append((number, finding, comment, note))
+        elif may_ask(comment, pr):
             ask(number, sha, comment, {
-                "author": _login(comment),
-                "is_pr_author": _login(comment).lower() == _login(pr).lower(),
+                "author": author,
+                "is_pr_author": author.lower() == _login(pr).lower(),
                 "path": comment.get("path"),
                 "finding": str(parent.get("body") or "").split("\n", 1)[0][:300],
                 "reply": shield.mask_pii(str(comment.get("body") or ""))[:MAX_REPLY_CHARS],
             })
+        else:
+            refused.append((number, comment))
 
     for number, sha, comment, note in released:
         # Status first: a crash before the event repeats the same write, and never loses the release.
@@ -230,7 +241,15 @@ def collect(
                 pass  # Another person already dismissed it. The event below makes Iris read this comment once.
             mem.event(
                 "finding_dismissed",
-                {"repo": repo, "pr_number": number, "finding_id": finding, "reason": note[:500]},
+                {"repo": repo, "pr_number": number, "finding_id": finding, "reason": shield.mask_pii(note)[:500]},
+                actor=_login(comment),
+                source_type="github:comment",
+                dedup_key=f"dismiss:{repo}:{comment['id']}",
+            )
+        for number, comment in refused:  # read once, too
+            mem.event(
+                "dismissal_refused",
+                {"repo": repo, "pr_number": number},
                 actor=_login(comment),
                 source_type="github:comment",
                 dedup_key=f"dismiss:{repo}:{comment['id']}",
