@@ -14,7 +14,7 @@ from core.repo_reader import RepoReader
 
 from core.review_config import LinterConfig, ReviewLayersConfig
 
-from .. import approval, audit, feedback, preflight, status
+from .. import approval, audit, feedback, preferences, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
 from . import conversation, followup, layers
 from .batches import plan_batches
@@ -99,6 +99,7 @@ def execute_pr_review(
         audit_note = audit_fn(repo, pr_num, head_sha, reasons)
 
     priors = mem.open_findings(repo, pr_num, limit=followup.MAX_PRIORS + 1)
+    team = preferences.active(mem.conn, repo)
 
     # Review generation via custom/OCR function or native LLM adapter
     def context(content: str, scope: str = "") -> ReviewContext:
@@ -116,11 +117,12 @@ def execute_pr_review(
         )
         prior_block, prior_ids = followup.prompt_block(priors, diff, content if scope else diff, nonce)
         prior_block += conversation.reply_block(replies or [], nonce)
+        team_block = preferences.prompt_block(team, nonce)
         prompt = (
             scope + f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
             f"Stage 0 structural alerts: {fenced_alerts}\n"
             + (f"Deep audit notes:\n{audit_note}\n" if audit_note else "")
-            + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n{prior_block}\n"
+            + f"\nPR description:\n{fenced_body}\n\nPrioritized diff:\n{fenced_diff}\n{prior_block}{team_block}\n"
             "For each finding, set id, severity (blocker | fix | suggestion), category, claim, mechanism, scenario, fix, "
             "path, RIGHT-side line, and evidence: the exact added source line (without +). "
             "When a replacement of exactly that one line fixes the problem, put the replacement in code_suggestion. "
@@ -197,6 +199,8 @@ def execute_pr_review(
     validated = follow.review
     carried = {id(f) for f in follow.carried}
     visible, fingerprints = feedback.apply_feedback(mem.conn, repo, validated, diff, pr_num)
+    repeated = len(validated.findings) - len(visible)
+    visible = preferences.visible(visible, team)
     hidden = len(validated.findings) - len(visible)
     shown = {id(f) for f in visible}
     commentable = review.parse_commentable_lines(diff)
@@ -214,10 +218,16 @@ def execute_pr_review(
     body_only += repeats
     display = copy(validated)
     display.findings = visible
-    if hidden:
-        # Append, never replace: the summary may describe a real blocker that is still shown.
-        note = f"{hidden} repeated advisory finding(s) hidden by earlier feedback."
-        display.summary = f"{validated.summary}\n\n{note}" if validated.summary else note
+    hidden_notes = []
+    if repeated:
+        hidden_notes.append(f"{repeated} repeated advisory finding(s) hidden by earlier feedback.")
+    if team:
+        hidden_notes.append(
+            f"Team preferences for this repository: {', '.join(team)}. "
+            f"They hide {hidden - repeated} advisory finding(s) of this review."
+        )
+    # Append, never replace: the summary may describe a real blocker that is still shown.
+    display.summary = "\n\n".join([s for s in (validated.summary, *hidden_notes) if s])
     markdown = review.render_github_review(display, body_findings=body_only)
 
 

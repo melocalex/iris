@@ -218,6 +218,7 @@ The daemon polls GitHub every 120 seconds and stores findings in SQLite. An opti
 - **Suggested changes.** GitHub shows a one-line fix with a commit button. The finding must quote the exact line that the fix replaces.
 - **Comments.** With `review.pr_comments`, people reply to a finding or write `@iris review`. Iris then reviews the commit again.
 - **Dismissed advice.** A person that you trust writes `@iris dismiss: <reason>`. Iris hides that advice on the PR for 30 days. Nobody can dismiss a blocker or a security finding.
+- **Team preferences.** The same person writes `@iris remember: <text>`. Iris uses it in all later reviews of the repository. It can hide advice, but never a blocker or a security finding. ([guide](docs/pull-request-reviews.md#team-preferences))
 - **Release.** A person that you trust writes `@iris release <sha>: <reason>`. Iris stores the name and the reason. The PR author cannot do this.
 - **Walkthrough.** With `review.walkthrough`, each review ends with an explanation of the change, file by file.
 
@@ -225,7 +226,7 @@ Follow-up and suggested changes are always on. The other features are off until 
 
 ```yaml
 clones_dir: /data/clones        # repo_context needs it
-release_logins: [your-lead]     # who can dismiss and release
+release_logins: [your-lead]     # who can dismiss, release and teach
 review:
   post_reviews: true            # pr_comments needs it
   post_status: true             # release needs it
