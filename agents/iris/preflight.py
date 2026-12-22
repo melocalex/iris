@@ -68,7 +68,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
 
 def _added_lines(diff_block: str) -> str:
     return "\n".join(
-        line[1:]
+        line[1:].rstrip("\r")
         for line in diff_block.split("\n")
         if line.startswith("+") and not line.startswith("+++")
     )
@@ -179,7 +179,8 @@ def analyze_pr(
                 gaps.append(f"{path}: contract or semantic analysis incomplete ({type(exc).__name__})")
         added = "\n".join(patch.lines[n] for n in sorted(patch.added)) if patch.lines else _added_lines(block)
         # A lone CR ends a line in most languages, but not in the diff. Without this, a comment hides the code after it.
-        added = added.replace("\r", "\n")
+        # SQL and custom rules also read `raw`: in some languages the CR stays inside the line.
+        raw, added = added, added.replace("\r", "\n")
         if not added.strip() and not (path.endswith(".py") and patch.removed_at and patch.lines):
             continue
 
@@ -190,7 +191,7 @@ def analyze_pr(
             )
 
         if path.lower().endswith(".sql"):
-            alerts.extend(analyze_sql_migration(path, added, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
+            alerts.extend(analyze_sql_migration(path, raw, resolve_sql_dialect(path, sql_cfg, sql_dialect)))
         elif path.lower().endswith(".py") and not _TEST_RE.search(path):
             source = None
             if load_source:
@@ -215,7 +216,7 @@ def analyze_pr(
         for rule in custom_rules:
             pat = rule.get("pattern")
             path_glob = rule.get("path_regex")
-            if pat and (not path_glob or re.search(path_glob, path)) and re.search(pat, added):
+            if pat and (not path_glob or re.search(path_glob, path)) and (re.search(pat, added) or re.search(pat, raw)):
                 alerts.append({
                     "severity": str(rule.get("severity") or "fix"),
                     "category": str(rule.get("category") or "pattern"),

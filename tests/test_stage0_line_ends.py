@@ -41,10 +41,32 @@ def test_lone_cr_in_a_diff_without_hunks_does_not_hide_code() -> None:
     assert any("DROP COLUMN/TABLE" in message for message in _messages(analyze_pr(diff)))
 
 
-def test_custom_rule_sees_the_line_after_a_lone_cr(tmp_path) -> None:
+@pytest.mark.parametrize("dialect", ["postgres", "mysql", "sqlite", "sqlserver", "oracle"])
+@pytest.mark.parametrize(
+    "lines",
+    [["-- note\rDROP TABLE users;"], ["-- note\r/*", "DROP TABLE users;", "-- */"]],
+    ids=["cr-ends-comment", "cr-stays-in-comment"],
+)
+def test_sql_is_read_both_ways_at_a_lone_cr(dialect: str, lines: list[str]) -> None:
+    # PostgreSQL runs the first DROP. SQLite runs the second one. The dialect can be a guess.
+    messages = _messages(analyze_pr(_diff(f"db/{dialect}/1.sql", *(f"+{line}" for line in lines))))
+    assert len(messages) == 1 and "DROP COLUMN/TABLE" in messages[0]
+
+
+def test_sql_string_in_a_python_migration_is_read_both_ways() -> None:
+    diff = _diff("alembic/versions/1.py", '+op.execute("-- note\\rDROP TABLE users")')
+    assert any("DROP COLUMN/TABLE" in message for message in _messages(analyze_pr(diff)))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "line"),
+    [("(?m)^danger", "+a\rdanger"), ("curl.*evil", "+curl -s\r evil")],
+    ids=["cr-ends-line", "cr-inside-line"],
+)
+def test_custom_rule_reads_a_lone_cr_both_ways(tmp_path, pattern: str, line: str) -> None:
     rules = tmp_path / "preflight.yml"
-    rules.write_text("rules:\n  - {id: r, pattern: '(?m)^danger', message: custom}\n")
-    assert _messages(analyze_pr(_diff("run.txt", "+a\rdanger"), custom_rules_path=rules)) == ["custom"]
+    rules.write_text(f"rules:\n  - {{id: r, pattern: '{pattern}', message: custom}}\n")
+    assert _messages(analyze_pr(_diff("run.txt", line), custom_rules_path=rules)) == ["custom"]
 
 
 @pytest.mark.parametrize(
