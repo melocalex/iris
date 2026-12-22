@@ -15,6 +15,7 @@ from agents.iris.review_engines import LLMEngine
 from agents.iris.watcher import execute_pr_review
 from core import db, engine, llm_http, repo_reader
 from core.config import AgentConfig
+from core.health import MetricsRegistry
 from core.llm_adapters import FakeAdapter
 from core.llm_types import ModelResponse
 from core.memory import Memory
@@ -136,6 +137,38 @@ def test_reviewer_finds_a_caller_outside_the_diff(reader):
     tool_message = json.dumps(adapter.recorded_messages[1], ensure_ascii=False)
     assert "app/caller.py:3: charge(order)" in tool_message
     assert "source=tool:search_code trust=external" in tool_message
+
+
+def test_daemon_opens_the_reviewed_commit_with_the_app_token(reader, tmp_path, monkeypatch):
+    head, opened = "f" * 40, []
+    pr = {"number": 3, "head": {"sha": head}, "user": {"login": "author", "type": "User"}, "changed_files": 1}
+
+    class GitHub:
+        list_open_prs = staticmethod(lambda repo: [pr])
+        get_pr = staticmethod(lambda repo, number: pr)
+        get_checks = staticmethod(lambda repo, sha: [])
+        get_pr_diff = staticmethod(lambda repo, number: DIFF)
+        get_source = staticmethod(lambda *_: "def charge(order, key):\n    return order\n")
+        token = staticmethod(lambda: "token-value")
+
+    def open_commit(git_dir, remote, sha, *, token=""):
+        opened.append((git_dir, remote, sha, token))
+        return reader
+
+    monkeypatch.setattr(runtime.repo_reader, "open_commit", open_commit)
+    adapter = FakeAdapter([call("search_code", text="charge("), ModelResponse(text=OK), ModelResponse(text=OK)])
+    cfg = AgentConfig(
+        watched_repos=("org/api",), review_post_merge=False, repo_context=True, clones_dir=str(tmp_path / "clones"),
+    )
+    path, metrics = tmp_path / "db", MetricsRegistry()
+    runtime.watch_once(cfg, path, GitHub(), {"llm": LLMEngine(adapter)}, metrics, None)
+    cache = tmp_path / "clones" / "_context" / "org" / "api.git"
+    assert opened == [(cache, "https://github.com/org/api.git", head, "token-value")]
+    assert "app/caller.py:3: charge(order)" in json.dumps(adapter.recorded_messages[1])
+    assert "token-value" not in json.dumps(adapter.recorded_messages)
+    with closing(db.connect(path)) as conn:
+        (raw,) = conn.execute("SELECT payload FROM events WHERE kind = 'pr_reviewed'").fetchone()
+    assert json.loads(raw)["verdict"] == "clean"
 
 
 def test_model_cannot_choose_repository_or_other_tools(reader):

@@ -46,7 +46,9 @@ Set `review.pr_comments` and `review.post_status`. Then an authorized login (`re
 @iris release abc1234: hotfix verified by on-call
 ```
 Enforced rules (`agents/iris/status.py`, `agents/iris/watcher/conversation.py`):
-- PR authors **cannot** release their own PRs. If an app opened the PR, a person who wrote one of its commits cannot release it.
+- PR authors **cannot** release their own PRs. A person who wrote or committed one of its commits cannot release it either.
+- Iris refuses the release when GitHub links a commit to no account, or when the PR has 250 commits or more.
+- Commit identity comes from Git metadata, which a writer can forge. Put only people that you trust in `release_logins`.
 - Commit SHA prefix (>= 7 hex chars) must match the current head.
 - An edited comment is rejected, because the comment list does not say who edited it. Write a new comment.
 - The comment must be newer than the last review of that commit.

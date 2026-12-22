@@ -104,7 +104,7 @@ def execute_pr_review(
             nonce,
             provenance=shield.Provenance("github:alerts", True),
         )
-        prior_block = followup.prompt_block(priors, diff, content if scope else diff, nonce)
+        prior_block, prior_ids = followup.prompt_block(priors, diff, content if scope else diff, nonce)
         prior_block += conversation.reply_block(replies or [], nonce)
         prompt = (
             scope + f"Review pull request {repo}#{pr_num} ({title}) at commit `{head_sha[:7]}`.\n"
@@ -133,6 +133,7 @@ def execute_pr_review(
             fetch_ref=f"pull/{pr_num}/head",
             clone=clone,
             open_repo=(lambda: open_repo(repo, head_sha)) if open_repo else None,
+            prior_ids=prior_ids,
         )
 
     ctx = context(stage0["prioritized_diff"])
@@ -242,8 +243,13 @@ def execute_pr_review(
                 "line": f.line,
                 "claim": f.claim,
                 "digest": fingerprints.get(id(f)),
-                # Only a finding with stored evidence is followed up. One that the operator hid is not.
-                "evidence": f.evidence if id(f) in shown and not f.deterministic else None,
+                # Only a finding with stored evidence is followed up. One that the operator hid is not, and
+                # neither is one that cites `path:line`: that text cannot show when the code changes.
+                "evidence": (
+                    f.evidence
+                    if id(f) in shown and not f.deterministic and f.evidence != f"{f.path}:{f.line}"
+                    else None
+                ),
             }
             for f in validated.findings
             if id(f) not in carried

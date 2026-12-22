@@ -123,8 +123,8 @@ Each rule is an order. The _Why_ line gives the cause.
 - A model blocker needs a touched file, a line, and an exact quote of a line that the PR added or deleted there.
   Otherwise the finding becomes `fix` / `unproven`.
   _Why:_ an invented blocker must not stop a PR. (`core/review/schema.py`, `core/review/diff.py`)
-- A model cannot close a blocker from an earlier commit alone. While the quoted line is in the diff, `resolved` or
-  `withdrawn` gives `unconfirmed` and `partial` coverage. Silence keeps the finding.
+- A model cannot close a blocker from an earlier commit alone. Python also needs a new commit without the quoted line
+  and a complete read. Otherwise the state is `unconfirmed` and coverage is `partial`.
   _Why:_ the PR author can write text that asks the model to close it. (`agents/iris/watcher/followup.py`)
 - Code sets the repository and commit of the review tools. A path from the model is only a key in the file list.
   _Why:_ the App token can read other private repositories. (`agents/iris/repo_context.py`, `core/repo_reader.py`)

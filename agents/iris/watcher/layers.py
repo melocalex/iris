@@ -91,6 +91,11 @@ def run_layers(
                         findings = result.get("findings")
                         if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
                             raise ValueError(f"Invalid findings in batch {index}")
+                        # A batch cannot answer for a finding in code that it did not receive.
+                        result = {**result, "prior_findings": [
+                            p for p in result.get("prior_findings") or []
+                            if isinstance(p, dict) and str(p.get("id")) in batch.prior_ids
+                        ]}
                         outputs.append((layer, engine, result))
                 else:
                     outputs.append((layer, engine, engine.review(ctx)))

@@ -36,7 +36,7 @@ Each step is one metered call against `budget.day_usd`. A review with 8 steps co
 The Anthropic adapter marks tool loops for the prompt cache, which lowers the input cost of later steps.
 Compare `iris_review_model_cost_usd_total` before and after you set the option.
 
-The cache directory grows with each PR commit. Git removes old objects in its own maintenance.
+The cache directory grows with each PR commit. Stop Iris before you delete it. The next review creates it again.
 
 ## Follow findings
 
@@ -47,7 +47,8 @@ back to the model. The model proposes a state. Python decides it.
 | --- | --- | --- | --- |
 | is in the diff | nothing, or `kept` | `kept` | The blocker stays a blocker. |
 | is in the diff | `resolved` or `withdrawn` | `unconfirmed` | Coverage is `partial`. The status is `pending`. |
-| is not in the diff | `resolved` or `withdrawn` | as proposed | The finding closes. |
+| is not in the diff | `resolved` or `withdrawn`, after a new commit and a complete read | as proposed | The finding closes. |
+| is not in the diff | `resolved` or `withdrawn`, in any other case | `unconfirmed` | Coverage is `partial`. The status is `pending`. |
 | is not in the diff | nothing, or `kept` | `unconfirmed` | Coverage is `partial`. The status is `pending`. |
 | is in a file that the PR no longer changes | anything | `resolved` | The finding closes. |
 
@@ -56,9 +57,14 @@ This table applies to blockers. For a `fix` or a `suggestion`, the state from th
 - Iris posts one inline comment for each finding. Later reviews list its state below **Prior findings**.
 - Stage 0 findings are not in this list. Stage 0 finds them again on each commit.
 - Findings from before the upgrade have no stored quote. Iris does not follow them.
+- Open Code Review cites a path and a line, not code. Iris does not follow its findings.
+- Antigravity does not receive the open findings. Run it together with the `llm` layer.
 
 An `unconfirmed` blocker needs a person when the fix is on a different line. Change the quoted line, or
 [release the commit](#release-a-commit).
+
+These rules do not prove a fix. An author can change the quoted line and also persuade the model that the problem
+is gone. Only the new review of the code can find the problem again.
 
 ## Suggested changes
 
@@ -79,8 +85,8 @@ issues and pull requests. It opens no inbound port.
 The name after `@` is the `slug` of the agent. The PR author, owners, members and collaborators can ask.
 Iris ignores other people and bots. One commit gets at most two extra reviews. A `clean` review gets none.
 
-A reply is a claim, not proof. Without a new commit, no finding becomes `resolved`. If the model withdraws a
-blocker, the state is `unconfirmed`, so a reply alone never makes the status green.
+A reply is a claim, not proof. Without a new commit, no reply closes a blocker. If the model withdraws it, the
+state is `unconfirmed`, so a reply alone never makes the status green.
 
 ### Release a commit
 

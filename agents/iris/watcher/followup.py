@@ -3,9 +3,9 @@
 The model proposes a state for each open finding. Python decides it:
 - A finding that the model does not mention stays open.
 - A blocker stays a blocker while its quoted line is in the diff and the model does not say otherwise.
-- "resolved" or "withdrawn" for a blocker counts only when the quoted line left the diff. If the line is
-  still there, or if it left and the model does not confirm a fix, the result is `unconfirmed`. That makes
-  coverage partial, so the PR can be neither green nor blocked on the word of the model alone.
+- "resolved" or "withdrawn" for a blocker counts only when the quoted line left the diff, in a new commit,
+  and the review read the whole PR. Otherwise the result is `unconfirmed`. That makes coverage partial, so
+  the PR can be neither green nor blocked on the word of the model alone.
 - When the PR no longer changes the file, a blocker is resolved. A renamed file keeps its blocker.
 - Unknown ids are ignored. For two answers about one id, the more careful one counts.
 """
@@ -53,8 +53,10 @@ def _locate(patches: dict[str, Patch], prior: dict[str, Any]) -> tuple[str | Non
     return path, None
 
 
-def prompt_block(priors: list[dict[str, Any]], diff: str, content: str, nonce: str) -> str:
-    """Describe the open findings to the model. A batch gets only the findings that it can judge."""
+def prompt_block(
+    priors: list[dict[str, Any]], diff: str, content: str, nonce: str
+) -> tuple[str, frozenset[str]]:
+    """Describe the open findings to the model, and return their ids. A batch gets only those it can judge."""
     whole = parse_patches(diff)
     part = whole if content == diff else parse_patches(content)
     rows = [
@@ -68,16 +70,17 @@ def prompt_block(priors: list[dict[str, Any]], diff: str, content: str, nonce: s
         if path in part or path not in whole
     ]
     if not rows:
-        return ""
+        return "", frozenset()
     fenced = shield.fence(
         json.dumps(rows, ensure_ascii=False), nonce, provenance=shield.Provenance("review:prior", True)
     )
-    return (
+    text = (
         f"\nOpen findings from earlier commits of this PR:\n{fenced}\n"
         "Check each one against the current code. Add one entry for each to `prior_findings` with keys id, "
         "status (resolved | kept | withdrawn), and reason. Use `resolved` only when the code now prevents the "
         "failure, and `withdrawn` only when the finding was wrong. Do not repeat them in `findings`.\n"
     )
+    return text, frozenset(row["id"] for row in rows)
 
 
 def _same(finding: Finding, prior: dict[str, Any], path: str | None, line: int | None) -> bool:
@@ -98,6 +101,17 @@ def _rename_new(findings: list[Finding], used_ids: set[str]) -> None:
         if not finding.deterministic and finding.id in used:
             finding.id = f"A{following}"
             following += 1
+
+
+def _doubt(state: str, line: int | None, *, new_code: bool, complete: bool) -> str:
+    """Why the proposed state of a blocker is not proven. Empty when it is."""
+    if line is not None:
+        return "" if state == "kept" else f"the review calls it {state}, but the quoted line did not change"
+    if state == "kept":
+        return "the quoted line changed, but the review does not confirm a fix"
+    if not new_code:
+        return f"the review calls it {state}, but there is no new commit"
+    return "" if complete else f"the review calls it {state}, but it did not read the whole PR"
 
 
 def follow_up(
@@ -146,12 +160,10 @@ def follow_up(
                 findings.remove(repeat)  # the same report again: the comment is already on the PR
                 state = "kept"
 
-        if prior["severity"] == "blocker" and (line is not None) == (state != "kept"):
-            why = (
-                f"the review calls it {state}, but the quoted line did not change"
-                if line is not None
-                else "the quoted line changed, but the review does not confirm a fix"
-            )
+        why = ""
+        if prior["severity"] == "blocker" and path in patches:
+            why = _doubt(state, line, new_code=not same_commit, complete=review.coverage == "complete")
+        if why:
             notes.append(f"Blocker {prior['id']} from an earlier commit is unconfirmed: {why}.")
             states.append(PriorStatus(prior["id"], "unconfirmed", prior["category"], prior["claim"], reason))
             continue

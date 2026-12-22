@@ -42,6 +42,7 @@ class ReviewContext:
     fetch_ref: str = ""
     clone: Path | None = None
     open_repo: Callable[[], RepoReader] | None = None  # set when `review.repo_context` is on
+    prior_ids: frozenset[str] = frozenset()  # earlier findings that this prompt asks about
 
 
 class ReviewEngine(Protocol):

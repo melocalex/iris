@@ -7,9 +7,11 @@ from contextlib import closing
 
 import pytest
 
+from agents.iris.review_engines import FnEngine
 from agents.iris.watcher import execute_pr_review
 from agents.iris.watcher.followup import MAX_PRIORS
 from core import db
+from core.config import AgentConfig
 from core.memory import Memory
 from core.review import validate_review_dict
 
@@ -134,6 +136,52 @@ def test_same_commit_cannot_resolve(pr):
     pr.review(FIRST, [BLOCKER, NIT])
     out = pr.review(FIRST, prior=says("resolved") + says("resolved", "A2"), review_round=1)
     assert out["verdict"] == "blocker" and out["prior_states"] == ["kept", "kept"]
+
+
+def test_no_new_commit_no_closed_blocker(pr):
+    """A reply can persuade the model. After the quoted line changed, that alone must not close the blocker."""
+    pr.review(FIRST, [BLOCKER])
+    assert pr.review(FIXED)["prior_states"] == ["unconfirmed"]
+    for word in ("withdrawn", "resolved"):
+        out = pr.review(FIXED, prior=says(word), review_round=1)
+        assert (out["verdict"], out["prior_states"], pr.rows()) == ("inconclusive", ["unconfirmed"], [("A1", "open")])
+
+
+LONG = patch(*(f"step_{n}(account, order)" for n in range(120)), path="aaa.sh")
+
+
+@pytest.mark.parametrize("second", [MOVED, FIXED])
+def test_a_truncated_review_closes_no_blocker(pr, second):
+    pr.review(FIRST, [BLOCKER])
+    out = pr.review(LONG + second, prior=says("resolved"), diff_limit=1500)
+    assert out["coverage"] == "partial" and out["prior_states"] == ["unconfirmed"] and pr.rows() == [("A1", "open")]
+    # A later full read can close it.
+    assert pr.review(FIXED, prior=says("resolved"))["verdict"] == "clean"
+
+
+def test_a_batch_answers_only_for_the_findings_it_received(pr):
+    pr.review(FIRST, [BLOCKER])
+    seen = []
+
+    def model(prompt, _stage0):
+        mine = "review:prior" in prompt
+        seen.append(mine)
+        return {"coverage": "complete", "findings": [], "prior_findings": [] if mine else says("resolved")}
+
+    head = {"number": 5, "head": {"sha": "e" * 40}}
+    out = execute_pr_review(
+        mem=Memory(pr.conn), repo="org/api", pr=head, diff=LONG + patch(*(f"wait_{n}(account, order)" for n in range(100))), checks=[], reviewer_prompt="", adapter=None,
+        engines={"llm": FnEngine(model, name="llm")}, layers_config=AgentConfig().review_layers,
+        diff_limit=3500, max_batches=4,
+    )
+    assert sorted(seen) == [False] * (len(seen) - 1) + [True] and len(seen) > 1 and out["coverage"] == "partial"
+    assert out["prior_states"] == ["unconfirmed"] and pr.rows() == [("A1", "open")]
+
+
+def test_a_tool_citation_is_not_followed(pr):
+    """Some engines cite `path:line` instead of code. Python cannot tell when such a line changes."""
+    pr.review(FIRST, [{**NIT, "evidence": "pay.sh:2"}])
+    assert pr.review(MOVED)["verdict"] == "clean"
 
 
 def test_stage0_and_hidden_findings_are_not_followed(pr):

@@ -26,13 +26,18 @@ def person(login, kind="User"):
     return {"login": login, "type": kind}
 
 
+def commit(*logins):
+    """GitHub gives null for a person whose commit email belongs to no account."""
+    return {role: login and {"login": login} for role, login in zip(("author", "committer"), logins, strict=True)}
+
+
 class GitHub:
     """The parts of the client that the watcher uses, with comments that a test can add."""
 
     def __init__(self):
         self.pr = {"number": 7, "head": {"sha": SHA}, "user": person("author"), "changed_files": 1}
         self.issues, self.inline, self.statuses, self.reviews, self.calls = [], [], [], [], []
-        self.commits = []
+        self.commits = [commit("author", "web-flow")]
         self.thread = [
             {"id": 100, "user": person("iris-app[bot]", "Bot"), "body": "**A1 · Double charge**\nmore"},
             {"id": 101, "user": person("colleague"), "body": "nice"},
@@ -232,11 +237,22 @@ def test_release_refusals(lab, options):
     assert not lab.events("review_released")
 
 
-def test_commit_writer_of_an_app_pr_cannot_release_it(lab):
-    lab.github.pr["user"] = person("helper[bot]", "Bot")
-    lab.github.commits = [{"author": {"login": "Lead"}}, {"author": None}]
-    assert release(lab)[1] == "failure"
-    lab.github.commits = [{"author": {"login": "someone"}}]
+@pytest.mark.parametrize("opener", [person("author"), person("helper[bot]", "Bot")])
+@pytest.mark.parametrize(
+    "commits",
+    [
+        [commit("author", "author"), commit("Lead", "web-flow")],
+        [commit("author", "lead")],
+        [commit(None, "web-flow")],  # an unknown writer can be the person who releases
+        [commit("author", None)],
+        [commit("author", "author")] * 250,  # GitHub cuts the list here
+        [],
+    ],
+)
+def test_commit_writer_cannot_release(lab, opener, commits):
+    lab.github.pr["user"], lab.github.commits = opener, commits
+    assert release(lab)[1] == "failure" and not lab.events("review_released")
+    lab.github.commits = [commit("someone", "web-flow")]
     assert lab.sweep()[1] == "success"
 
 

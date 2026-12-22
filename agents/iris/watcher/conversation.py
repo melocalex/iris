@@ -27,6 +27,7 @@ WINDOW = timedelta(hours=24)
 MAX_ROUNDS_PER_HEAD = 2  # a comment costs money: bound what one commit can ask for
 MAX_REPLIES = 20
 MAX_REPLY_CHARS = 1500
+MAX_LISTED_COMMITS = 250  # GitHub lists no more commits of one PR
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _REVIEW_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+review\s*", re.I)
 
@@ -55,6 +56,14 @@ def reply_block(replies: list[dict[str, Any]], nonce: str) -> str:
         "A reply is a claim, not proof. Check it against the code. There is no new commit, so nothing is "
         "`resolved`. Mark a finding `withdrawn` only when the code proves that it was wrong, and cite that code.\n"
     )
+
+
+def _may_have_written(login: str, commits: list[dict[str, Any]]) -> bool:
+    """Whether this person can be a writer of the PR. An unknown writer or a list that GitHub cuts counts as yes."""
+    people = [commit.get(role) for commit in commits for role in ("author", "committer")]
+    if not people or len(commits) >= MAX_LISTED_COMMITS or not all(people):
+        return True
+    return login.lower() in {str(p.get("login") or "").lower() for p in people}
 
 
 def _login(item: dict[str, Any]) -> str:
@@ -131,12 +140,8 @@ def collect(
                 head_sha=sha,
                 was_edited=comment.get("updated_at") != comment["created_at"],
             )
-            if ok and (pr.get("user") or {}).get("type") != "User":
-                # An app opened this PR. Whoever wrote one of its commits is an author too.
-                writers = {str((c.get("author") or {}).get("login") or "").lower()
-                           for c in github.get_pr_commits(repo, number)}
-                ok = _login(comment).lower() not in writers
-            if ok:
+            # Whoever wrote a commit is an author too, even when another account opened the PR.
+            if ok and not _may_have_written(_login(comment), github.get_pr_commits(repo, number)):
                 released.append((number, sha, comment, note))
 
     replies: dict[int, list[dict[str, Any]]] = {}
