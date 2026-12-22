@@ -4,7 +4,7 @@ import ast
 import textwrap
 
 from core.review.diff import Patch
-from .python_analyzer import analyze_python_source
+from .python_analyzer import PARSE_ERRORS, analyze_python_source
 
 
 def python_changes(path: str, patch: Patch, added: str, source: str | None, gaps: list):
@@ -36,7 +36,7 @@ def python_changes(path: str, patch: Patch, added: str, source: str | None, gaps
     for start, chunk in chunks:
         try:
             tree = ast.parse(chunk)
-        except (SyntaxError, ValueError, RecursionError):
+        except PARSE_ERRORS:
             gaps.append(f"{path}: Python parse incomplete near line {start}")
             # Run dedent/wrap + comment/string-aware fallback scanner instead of skipping the chunk silently.
             for item in analyze_python_source(path, chunk):
