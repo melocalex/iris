@@ -38,6 +38,7 @@
 - **Remarks:** the new field `review_notes` holds remarks such as "did not run the PR code". Before, models wrote them in `coverage_notes`, where each entry makes coverage `partial`. That rule does not change.
 - **Action needed:** set `IRIS_MCP_REPOS`, restart the MCP server, and copy `openbot/AGENTS.md` again if your host holds a copy.
 ### Other
+- Docs: the README now shows first what Iris does, with a guide for each feature. It has the first measured results. [The evaluation guide](docs/evaluation.md#results) has the full table and the limits.
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
 - Python: the missing-timeout rule no longer fires on a local variable with the name `requests` or `httpx`.
