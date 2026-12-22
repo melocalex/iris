@@ -127,6 +127,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 clone=clone,
                 custom_rules_path=rules,
                 linters=cfg.linters,
+                walkthrough=cfg.walkthrough,
                 post_review_fn=publish,
                 set_status_fn=status,
                 post_reviews=cfg.post_reviews,

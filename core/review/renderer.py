@@ -1,6 +1,8 @@
 """Render structured ReviewResult objects into GitHub markdown and compact chat cards."""
 from __future__ import annotations
 
+from core import shield
+
 from .schema import Finding, ReviewResult
 
 VERDICT_LABELS = {
@@ -44,6 +46,19 @@ def _render_finding(f: Finding) -> str:
     return "\n".join(lines)
 
 
+MAX_BODY_WITH_WALKTHROUGH = 50_000
+
+
+def _render_walkthrough(entries: list[tuple[list[str], str]]) -> str:
+    lines = []
+    for files, change in entries:
+        files = list(dict.fromkeys(files))
+        names = ", ".join(f"`{f.replace('`', '')[-100:]}`" for f in files[:3])
+        names += f" and {len(files) - 3} more" if files[3:] else ""
+        lines.append(f"- {' '.join(names.split())}: {shield.disarm_title(shield.mask_pii(change))}")
+    return "<details><summary>Walkthrough</summary>\n\n" + "\n".join(lines) + "\n\n</details>"
+
+
 def render_github_review(review: ReviewResult, *, body_findings: list[Finding] | None = None) -> str:
     label = VERDICT_LABELS.get(review.verdict, "Inconclusive")
     sections = [f"**{label}** · {_count_summary(review)} · coverage {review.coverage}"]
@@ -79,8 +94,13 @@ def render_github_review(review: ReviewResult, *, body_findings: list[Finding] |
         meta.append(f"capabilities: {', '.join(review.capabilities)}")
     if review.unmapped:
         meta.append(f"unmapped: {', '.join(review.unmapped)}")
-    sections.append(f"<sub>{' · '.join(meta)}</sub>")
-    return "\n\n".join(sections)
+    footer = f"<sub>{' · '.join(meta)}</sub>"
+    if review.walkthrough:
+        walkthrough = _render_walkthrough(review.walkthrough)
+        # GitHub refuses a body that is too long. The findings matter more.
+        if sum(map(len, (*sections, walkthrough, footer))) < MAX_BODY_WITH_WALKTHROUGH:
+            sections.append(walkthrough)
+    return "\n\n".join([*sections, footer])
 
 
 def render_card_summary(repo: str, pr_number: int, title: str, review: ReviewResult, *, url: str = "") -> dict[str, str]:

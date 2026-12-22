@@ -22,7 +22,7 @@ from ..review_engines import ReviewContext, ReviewEngine
 from . import followup
 
 LAYER_ORDER = ("ocr", "llm", "deep")
-_LIST_KEYS = ("before_merge", "capabilities", "unmapped", "prior_findings")
+_LIST_KEYS = ("before_merge", "capabilities", "unmapped", "prior_findings", "walkthrough")
 
 
 @dataclass(frozen=True)
@@ -152,7 +152,8 @@ def _merge(results: list[dict[str, Any]]) -> dict[str, Any]:
         if not merged["question"] and str(res.get("question") or "").strip():
             merged["question"] = res["question"]
         for key in _LIST_KEYS:
-            for item in res.get(key) or []:
+            value = res.get(key) or []
+            for item in value if isinstance(value, list) else [value]:  # a model can return one bare value
                 if item not in merged[key]:
                     merged[key].append(item)
     return merged

@@ -46,6 +46,7 @@ review:
   diff_limit: 12000          # characters sent to the reviewer, tune for the provider context
   repo_context: false        # true = the llm layer can read the repository at the PR head (needs clones_dir)
   pr_comments: false         # true = answer `@iris review`, replies and `@iris release` (needs post_reviews)
+  walkthrough: false         # true = the review explains the change file by file
   webhook: false             # true = GitHub events wake the watcher at once (docs/webhook.md)
   watch_enabled: false  # opt in to GitHub App polling every 120 seconds
   post_reviews: false         # true = publish review directly on GitHub PR

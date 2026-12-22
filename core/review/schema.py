@@ -19,6 +19,8 @@ CATEGORIES = (
     "pattern",
     "unproven",
 )
+MAX_WALKTHROUGH = 30
+MAX_WALKTHROUGH_CHARS = 200
 VERDICTS = ("blocker", "nonblocking", "clean", "inconclusive")
 
 
@@ -62,6 +64,7 @@ class ReviewResult:
     good: str = ""
     capabilities: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
+    walkthrough: list[tuple[list[str], str]] = field(default_factory=list)  # files and what changed there
     verdict: str = "inconclusive"
 
     def __post_init__(self) -> None:
@@ -107,6 +110,19 @@ def stage0_findings(alerts: list[dict[str, Any]] | None) -> list[Finding]:
     return out
 
 
+def _walkthrough(raw: Any, touched_files: set[str]) -> list[tuple[list[str], str]]:
+    """Entries of the model about files of this PR. They are for display: a wrong one is dropped, nothing more."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("files"), list):
+            continue
+        files = [f for f in item["files"] if isinstance(f, str) and f in touched_files]
+        change = str(item.get("change") or "").strip()
+        if files and change:
+            out.append((files, change[:MAX_WALKTHROUGH_CHARS]))
+    return out[:MAX_WALKTHROUGH]
+
+
 def _evidence_in_patch(patch: Any, line: int | None, evidence: str) -> bool:
     """True when a blocker's evidence is a line this PR changed at `line`.
 
@@ -149,6 +165,7 @@ def validate_review_dict(
     diff_truncated: bool = False,
     diff: str | None = None,
     coverage_gaps: tuple[str, ...] = (),
+    walkthrough: bool = False,
 ) -> ReviewResult:
     """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
 
@@ -258,4 +275,5 @@ def validate_review_dict(
         good=str(raw.get("good") or "").strip(),
         capabilities=[str(x).strip() for x in (raw.get("capabilities") or []) if str(x).strip()],
         unmapped=[str(x).strip() for x in (raw.get("unmapped") or []) if str(x).strip()],
+        walkthrough=_walkthrough(raw.get("walkthrough"), touched_files or set()) if walkthrough else [],
     )

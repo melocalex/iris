@@ -20,6 +20,8 @@
 - A login in `release_logins` can answer a finding with `@iris dismiss: <reason>`. Iris hides that advice on later commits of the PR, for 30 days. Blockers, security findings and Stage 0 findings cannot be dismissed. The PR author and the commit writers cannot dismiss.
 - **Behavior change:** operator feedback also hides the same kind of advice about the same quoted line on the PR of the decision, not only an exact repeat.
 - New metric: `iris_dismissals_total`.
+### Walkthrough ([guide](docs/pull-request-reviews.md#walkthrough))
+- `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.

@@ -7,6 +7,7 @@ This guide describes how the watcher reviews one pull request (PR) from the firs
 | [Read the repository](#read-the-repository) | `review.repo_context` | off |
 | [Follow findings](#follow-findings) | none | always on |
 | [Suggested changes](#suggested-changes) | none | always on |
+| [Walkthrough](#walkthrough) | `review.walkthrough` | off |
 | [Answer comments](#answer-comments) | `review.pr_comments` | off |
 
 ```yaml
@@ -72,6 +73,14 @@ is gone. Only the new review of the code can find the problem again.
 A finding can carry a replacement for one line. GitHub shows it as a suggested change with a commit button.
 Iris posts it only when the finding quotes the exact added line that the text replaces. Read it before you apply it.
 A model wrote it, and the model read text from the PR author.
+
+## Walkthrough
+
+With `review.walkthrough`, each review ends with a closed section that explains the change file by file. It helps a
+person who has not read the diff. A model writes it, so it can be wrong. It never changes the verdict.
+
+Iris keeps only entries about files of the PR, at most 30, with at most 200 characters each. It needs more output
+tokens for each review. The `llm` layer writes it. The other engines do not.
 
 ## Answer comments
 
