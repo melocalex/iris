@@ -1,4 +1,6 @@
-"""Local operator feedback. Never learn suppression decisions from PR or model text."""
+"""Feedback on model advice. A trusted person decides: the operator here, or a login in `release_logins` that
+answers a finding on the PR (`watcher/conversation.py`). Never learn a decision from the PR author or a model.
+"""
 
 import argparse
 from contextlib import closing
@@ -10,11 +12,17 @@ from core import db
 from core.review.diff import parse_patches
 
 
-def apply_feedback(conn, repo, review, diff):
-    """Hide exact repeats for display only. Keep the original gate and full audit record."""
+def apply_feedback(conn, repo, review, diff, pr_number=None):
+    """Hide repeats for display only. Keep the original gate and full audit record.
+
+    On the PR of the decision, a repeat is advice of the same category about the same quoted line: a model
+    seldom uses the same words twice. The line must be the only one with that text among the added lines of the
+    file, and a dismissed `suggestion` does not hide a `fix`.
+    Everywhere else the claim and the lines around it must be equal too.
+    """
     patches = parse_patches(diff)
-    visible, fingerprints = [], {}
-    for finding in review.findings:
+    fingerprints, wanted = {}, []
+    for index, finding in enumerate(review.findings):
         patch = patches.get(finding.path)
         if (
             finding.model_advisory
@@ -27,14 +35,42 @@ def apply_feedback(conn, repo, review, diff):
             key = json.dumps([repo, finding.path, finding.category, finding.severity, finding.claim, context])
             digest = hashlib.sha256(key.encode()).hexdigest()
             fingerprints[id(finding)] = digest
-            if conn.execute(
-                "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
-                "WHERE f.digest=? AND r.repo=? AND r.status='false_positive' AND f.expires_at > datetime('now') LIMIT 1",
-                (digest, repo),
-            ).fetchone():
-                continue
-        visible.append(finding)
-    return visible, fingerprints
+            text = patch.lines[finding.line].strip()
+            unique = finding.evidence.strip() == text and [patch.lines[n].strip() for n in patch.added].count(text) == 1
+            wanted.append(
+                [index, digest, unique, finding.path, finding.category, finding.evidence, finding.severity]
+            )
+    dismissed = (
+        "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
+        "WHERE r.repo=:repo AND r.status='false_positive' AND f.expires_at > datetime('now') "
+    )
+    rows = conn.execute(
+        "SELECT json_extract(p.value,'$[0]') FROM json_each(:wanted) AS p WHERE "
+        f"EXISTS ({dismissed} AND f.digest=json_extract(p.value,'$[1]')) OR json_extract(p.value,'$[2]') AND "
+        f"EXISTS ({dismissed} AND r.pr_number=:pr AND r.path=json_extract(p.value,'$[3]') "
+        "AND r.category=json_extract(p.value,'$[4]') AND r.evidence=json_extract(p.value,'$[5]') "
+        "AND r.severity IN (json_extract(p.value,'$[6]'), 'fix'))",
+        {"wanted": json.dumps(wanted), "repo": repo, "pr": pr_number},
+    )
+    hidden = {row[0] for row in rows}
+    return [f for index, f in enumerate(review.findings) if index not in hidden], fingerprints
+
+
+def find_at(conn, repo, places):
+    """Map each place (PR number, commit, path, line) to its finding, when that finding can receive feedback.
+
+    Any second finding at the place makes it ambiguous, also a withdrawn one: its comment is still on the PR.
+    """
+    rows = conn.execute(
+        "SELECT r.pr_number, r.head_sha, r.path, r.line, MAX(f.finding_id) FROM json_each(?) AS p "
+        "JOIN review_findings AS r ON r.repo=? AND r.pr_number=json_extract(p.value,'$[0]') "
+        "AND r.head_sha=json_extract(p.value,'$[1]') AND r.path=json_extract(p.value,'$[2]') "
+        "AND r.line=json_extract(p.value,'$[3]') LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
+        "GROUP BY r.pr_number, r.head_sha, r.path, r.line "
+        "HAVING COUNT(f.finding_id)=1 AND COUNT(*)=1 AND MAX(r.status) IN ('open','false_positive')",
+        (json.dumps(list(places)), repo),
+    )
+    return {tuple(place): finding for *place, finding in rows}
 
 
 def decide(conn, finding_id, restore=False):

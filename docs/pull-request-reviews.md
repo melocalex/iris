@@ -89,6 +89,23 @@ Iris ignores other people and bots. One commit gets at most two extra reviews. A
 A reply is a claim, not proof. Without a new commit, no reply closes a blocker. If the model withdraws it, the
 state is `unconfirmed`, so a reply alone never makes the status green.
 
+### Dismiss advice
+
+A login in `release_logins` can answer an inline comment with `@iris dismiss: <reason>`. Iris hides that advice on
+later commits of the PR for 30 days, also when the model uses other words. Iris stores the login and the reason.
+
+- Only advice can be dismissed. A blocker, a Stage 0 finding and a security, integrity, concurrency or cross-repository
+  finding cannot.
+- The PR author and the commit writers cannot dismiss. Their comment is a normal reply.
+- Iris shows the advice again when another added line of the file has the same text, or when a `suggestion` becomes a
+  `fix`.
+- The place of the comment selects the finding, not its text. Two findings on one line are ambiguous, so Iris hides none.
+- The verdict does not change, and the review gives the number of hidden findings.
+- A dismissal that Iris refuses is stored too. When its author can ask for a review, it counts as a normal reply.
+- On other PRs, Iris hides only an exact repeat, for 30 days. This is not a memory of your preferences: write a
+  [custom rule](../config/preflight.example.yml) for the whole repository.
+- An operator can undo it with [`--restore`](review-intelligence.md#record-and-reverse-false-positives).
+
 ### Release a commit
 
 A login in `release_logins` can write `@iris release <sha>: <reason>` when `review.post_status` is on. The commit

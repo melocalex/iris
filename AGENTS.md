@@ -128,7 +128,7 @@ Each rule is an order. The _Why_ line gives the cause.
   _Why:_ the PR author can write text that asks the model to close it. (`agents/iris/watcher/followup.py`)
 - Code sets the repository and commit of the review tools. A path from the model is only a key in the file list.
   _Why:_ the App token can read other private repositories. (`agents/iris/repo_context.py`, `core/repo_reader.py`)
-- A comment starts a review or a release only through login, association, account type and time from GitHub.
+- A comment starts a review, a dismissal or a release only through login, association, account type and time from GitHub.
   _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
 - A linter never reads settings from the PR, and a linter that did not finish is a coverage gap.
   _Why:_ the PR author could otherwise switch the linter off. (`agents/iris/analyzers/linters.py`)

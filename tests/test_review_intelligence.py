@@ -13,6 +13,7 @@ from core.health import MetricsRegistry
 from core.llm_adapters import FakeAdapter, FallbackAdapter
 from core.llm_types import ModelResponse, ProviderUnavailableError
 from core.memory import Memory
+from core.review.schema import validate_review_dict
 from core.review_config import ReviewLayersConfig
 
 
@@ -146,6 +147,29 @@ def test_feedback_is_local_reversible_and_does_not_change_verdict(tmp_path):
         feedback.decide(conn, 1)
         conn.execute("UPDATE finding_feedback SET expires_at='2000-01-01'")
         assert run_review(conn, number=3)["inline_count"] == 1
+
+
+def test_feedback_is_read_with_one_query():
+    lines = [f"value{n} = {n}" for n in range(1, 21)]
+    diff = "diff --git a/a.py b/a.py\n@@ -0,0 +1,20 @@\n" + "".join(f"+{x}\n" for x in lines)
+    raw = {"coverage": "complete", "findings": [
+        {"severity": "fix", "category": "pattern", "claim": "Name it", "path": "a.py", "line": n, "evidence": x}
+        for n, x in enumerate(lines, 1)
+    ]}
+    with closing(db.connect(":memory:")) as conn:
+        execute_pr_review(
+            mem=Memory(conn), repo="org/repo", pr={"number": 1, "head": {"sha": "1"}}, diff=diff, checks=[],
+            reviewer_prompt="", review_fn=lambda *_: raw,
+        )
+        for number in (2, 9):
+            finding = conn.execute("SELECT id FROM review_findings WHERE line=?", (number,)).fetchone()[0]
+            feedback.decide(conn, finding)
+        queries = []
+        conn.set_trace_callback(queries.append)
+        review = validate_review_dict(raw, touched_files={"a.py"}, diff=diff)
+        visible, fingerprints = feedback.apply_feedback(conn, "org/repo", review, diff, 1)
+        assert len(queries) == 1 and len(fingerprints) == 20
+        assert [f.line for f in visible] == [n for n in range(1, 21) if n not in (2, 9)]
 
 
 def test_no_operator_mute_for_blocker():

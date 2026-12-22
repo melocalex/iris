@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import time
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agents.iris import runtime
+from agents.iris import feedback, runtime
 from agents.iris.watcher import conversation
 from core import db
 from core.config import AgentConfig
@@ -41,7 +43,8 @@ class GitHub:
         self.issues, self.inline, self.statuses, self.reviews, self.calls = [], [], [], [], []
         self.commits = [commit("author", "web-flow")]
         self.thread = [
-            {"id": 100, "user": person("iris-app[bot]", "Bot"), "body": "**A1 · Double charge**\nmore"},
+            {"id": 100, "user": person("iris-app[bot]", "Bot"), "body": "**A1 · Double charge**\nmore",
+             "path": "pay.sh", "original_line": 1, "original_commit_id": SHA},
             {"id": 101, "user": person("colleague"), "body": "nice"},
         ]
 
@@ -259,6 +262,13 @@ def test_commit_writer_cannot_release(lab, opener, commits):
     assert lab.sweep()[1] == "success"
 
 
+def test_personal_data_in_a_release_reason_is_masked(lab):
+    lab.github.comment(f"@iris release {SHA[:7]}: ask me@example.org", "lead")
+    lab.sweep()
+    (event,) = lab.events("review_released")
+    assert "ask" in str(event) and "me@example.org" not in str(event)
+
+
 def test_release_needs_status_publication(lab):
     lab.cfg.post_status = False
     assert release(lab)[1] == "failure" and not lab.events("review_released")
@@ -286,6 +296,232 @@ def test_comment_outage_does_not_stop_new_reviews(lab):
     with pytest.raises(RuntimeError, match="org/api comments"):
         lab.sweep()
     assert len(lab.prompts) == 2
+
+
+NIT = {**BLOCKER, "severity": "fix", "category": "pattern", "claim": "Name this value"}
+
+
+@pytest.fixture
+def advised(tmp_path):
+    """A PR where Iris gave one piece of advice."""
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [NIT]}
+    assert lab.sweep() == (1, "success") and len(lab.github.reviews[-1]["comments"]) == 1
+    return lab
+
+
+def dismiss(lab, body="@iris dismiss: we name it in the caller", login="lead", *, inline_to=100, **fields):
+    lab.github.comment(body, login, inline_to=inline_to, **fields)
+    lab.sweep()
+    with closing(db.connect(lab.path)) as conn:
+        return [s for (s,) in conn.execute("SELECT status FROM review_findings ORDER BY id")]
+
+
+def push(lab, sha, finding):
+    lab.github.pr["head"], lab.answer = {"sha": sha}, {"coverage": "complete", "findings": [finding]}
+    lab.sweep()
+    return lab.github.reviews[-1]
+
+
+def test_dismissed_advice_does_not_come_back_on_the_pr(advised):
+    assert dismiss(advised) == ["false_positive"] and len(advised.prompts) == 1  # and no new review
+    (event,) = advised.events("finding_dismissed")
+    assert event["reason"] == "we name it in the caller" and advised.metrics.snapshot()["iris_dismissals_total"] == 1
+    # The model says it in other words on the next commit. It is hidden, and the review says so.
+    again = push(advised, "b" * 40, {**NIT, "claim": "Use a constant here"})
+    assert not again["comments"] and "constant" not in again["body"] and "1 repeated advisory" in again["body"]
+    # The hidden repeat is not an open finding: the next commit does not ask about it or list it.
+    third = push(advised, "e" * 40, {**NIT, "claim": "Third wording"})
+    assert not third["comments"] and "Prior findings" not in third["body"] and "wording" not in third["body"]
+    assert not any(claim in advised.prompts[-1] for claim in ("Name this value", "Use a constant here"))
+    # A blocker or another kind of advice on the same line is not hidden.
+    assert push(advised, "c" * 40, {**NIT, "category": "scale"})["comments"]
+    assert push(advised, "d" * 40, BLOCKER)["event"] == "REQUEST_CHANGES"
+
+
+@pytest.mark.parametrize("change", ["UPDATE finding_feedback SET expires_at='2000-01-01'", "another PR"])
+def test_dismissal_ends_after_30_days_and_stays_on_its_pr(advised, change):
+    dismiss(advised)
+    if change == "another PR":
+        advised.github.pr["number"] = 8
+    else:
+        with closing(db.connect(advised.path)) as conn:
+            conn.execute(change)
+            conn.commit()
+    assert push(advised, "b" * 40, {**NIT, "claim": "Use a constant here"})["comments"]
+
+
+def test_dismissed_fix_hides_the_same_suggestion(advised):
+    dismiss(advised)
+    again = push(advised, "b" * 40, {**NIT, "severity": "suggestion", "claim": "Use a constant here"})
+    assert not again["comments"] and "1 repeated advisory" in again["body"]
+
+
+def test_dismissed_suggestion_does_not_hide_a_fix(tmp_path):
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [{**NIT, "severity": "suggestion"}]}
+    lab.sweep()
+    assert dismiss(lab) == ["false_positive"]
+    assert not push(lab, "b" * 40, {**NIT, "severity": "suggestion", "claim": "Use a constant here"})["comments"]
+    assert push(lab, "c" * 40, {**NIT, "claim": "Use a constant here"})["comments"]
+
+
+@pytest.mark.parametrize("text", [LINE, "other text"])
+def test_dismissal_does_not_hide_advice_about_another_line(advised, monkeypatch, text):
+    """The person looked at one line. The same text at a second place is news, and so is a wrong quote."""
+    dismiss(advised)
+    two = f"diff --git a/pay.sh b/pay.sh\n@@ -0,0 +1,2 @@\n+{LINE}\n+{text}\n"
+    monkeypatch.setattr(advised.github, "get_pr_diff", lambda *_: two)
+    assert push(advised, "b" * 40, {**NIT, "claim": "Use a constant here", "line": 2})["comments"]
+
+
+def test_long_comments_are_fast(advised):
+    """Anyone can comment on a public PR. The time must not grow with the square of the length."""
+    gap = " " * 30_000
+    started = time.monotonic()
+    assert dismiss(advised, f"@iris dismiss: x{gap}y{gap}z{gap}") == ["false_positive"]
+    assert time.monotonic() - started < 2
+
+
+def test_two_people_dismiss_the_same_advice(advised):
+    advised.cfg = replace(advised.cfg, release_logins=("lead", "second"))
+    for login in ("second", "lead"):
+        advised.github.comment("@iris dismiss: agreed", login, inline_to=100, author_association="COLLABORATOR")
+    advised.sweep()
+    assert dismiss(advised, "@iris dismiss: me too", author_association="COLLABORATOR") == ["false_positive"]
+    # Every comment is stored and read once. None of them is a reply that buys a new review.
+    assert len(advised.events("finding_dismissed")) == 3 and len(advised.prompts) == 1
+    assert advised.metrics.snapshot()["iris_dismissals_total"] == 1
+
+
+def test_advice_can_be_dismissed_after_a_second_review_of_the_commit(advised):
+    advised.github.comment("@iris review", "maintainer", author_association="OWNER")
+    advised.sweep()
+    assert len(advised.prompts) == 2 and dismiss(advised) == ["false_positive"]
+
+
+def test_dismissal_is_applied_once(advised):
+    dismiss(advised)
+    with closing(db.connect(advised.path)) as conn:
+        feedback.decide(conn, 1, restore=True)
+    advised.sweep()  # GitHub still lists the comment
+    with closing(db.connect(advised.path)) as conn:
+        assert conn.execute("SELECT status FROM review_findings").fetchall() == [("open",)]
+    assert len(advised.prompts) == 1
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(login="author"),  # in release_logins, but it is their own PR
+        dict(login="maintainer", author_association="OWNER"),  # not in release_logins
+        dict(user=person("lead", "Bot")),
+        dict(updated_at="2030-01-01T00:00:00Z"),
+        dict(minutes=-5),
+        dict(body="@iris dismiss:  "),
+        dict(body="@other dismiss: x"),
+        dict(body="> @iris dismiss: x"),
+        dict(inline_to=101),  # a comment of a person
+        dict(inline_to=999),
+        dict(inline_to=None),
+    ],
+)
+def test_dismissal_refusals(advised, options):
+    assert set(dismiss(advised, **options)) == {"open"} and not advised.events("finding_dismissed")
+
+
+@pytest.mark.parametrize(
+    "place", [dict(original_commit_id="b" * 40), dict(original_line=2), dict(path="other.sh"), dict(original_line=None)]
+)
+def test_the_place_that_github_reports_selects_the_finding(advised, place):
+    """Finding ids repeat, and people can edit a comment. Neither may hide another finding."""
+    advised.github.thread[0].update(place)
+    assert dismiss(advised) == ["open"]
+
+
+def test_commit_writer_cannot_dismiss(advised):
+    advised.github.commits = [commit("lead", "web-flow")]
+    assert dismiss(advised) == ["open"]
+
+
+def test_pr_author_cannot_dismiss_when_others_wrote_the_commits(advised):
+    advised.github.commits = [commit("someone", "web-flow")]
+    assert dismiss(advised, login="author") == ["open"]  # a normal reply: Iris reviews the commit again
+    assert len(advised.prompts) == 2 and not advised.events("finding_dismissed")
+
+
+def test_two_findings_on_one_line_are_ambiguous(tmp_path):
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [NIT, {**NIT, "id": "A2", "category": "scale"}]}
+    lab.sweep()
+    assert dismiss(lab) == ["open", "open"]
+
+
+def test_an_answer_to_a_blocker_does_not_hide_advice_on_its_line(tmp_path):
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [BLOCKER, {**NIT, "id": "A2"}]}
+    lab.sweep()
+    assert dismiss(lab) == ["open", "open"]
+
+
+def test_an_answer_to_a_released_blocker_does_not_hide_advice_on_its_line(tmp_path):
+    """The comment of a withdrawn blocker is still on the PR."""
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": [BLOCKER, {**NIT, "id": "A2"}]}
+    lab.sweep()
+    lab.github.comment(f"@iris release {SHA[:7]}: hotfix", "lead")
+    lab.sweep()
+    assert dismiss(lab) == ["withdrawn", "open"]
+
+
+def test_find_at_needs_the_same_repository_and_a_current_finding(advised):
+    place = (7, SHA, "pay.sh", 1)
+    with closing(db.connect(advised.path)) as conn:
+        repo = conn.execute("SELECT repo FROM review_findings").fetchone()[0]
+        assert feedback.find_at(conn, repo, {place, (7, SHA, None, None)}) == {place: 1}
+        assert feedback.find_at(conn, "other/repo", {place}) == {}
+        conn.execute("UPDATE review_findings SET status = 'resolved'")
+        assert feedback.find_at(conn, repo, {place}) == {}
+        conn.execute("UPDATE review_findings SET status = 'open'")
+        conn.execute("DELETE FROM finding_feedback")  # a finding that cannot receive feedback
+        assert feedback.find_at(conn, repo, {place}) == {}
+
+
+def test_dismissals_of_one_sweep_are_read_together(tmp_path, monkeypatch):
+    lab = Lab(tmp_path / "db")
+    lines = [f"charge({n})" for n in range(4)]
+    diff = "diff --git a/pay.sh b/pay.sh\n@@ -0,0 +1,4 @@\n" + "".join(f"+{x}\n" for x in lines)
+    lab.github.get_pr_diff = lambda *_: diff
+    lab.answer = {"coverage": "complete", "findings": [
+        {**NIT, "id": f"A{n}", "line": n, "evidence": x} for n, x in enumerate(lines, 1)
+    ]}
+    lab.sweep()
+    lab.github.thread = [{**lab.github.thread[0], "id": 200 + n, "original_line": n} for n in range(1, 5)]
+    calls = []
+    find_at, commits = feedback.find_at, lab.github.get_pr_commits
+    monkeypatch.setattr(feedback, "find_at", lambda *a: calls.append("query") or find_at(*a))
+    monkeypatch.setattr(lab.github, "get_pr_commits", lambda *a: calls.append("commits") or commits(*a))
+    for n in range(1, 4):
+        lab.github.comment("@iris dismiss: mail me@example.org", inline_to=200 + n, login="lead")
+    lab.sweep()
+    assert sorted(calls) == ["commits", "query"] and len(lab.events("finding_dismissed")) == 3
+    assert "me@example.org" not in str(lab.events("finding_dismissed"))
+    with closing(db.connect(lab.path)) as conn:
+        rows = conn.execute("SELECT line, status FROM review_findings ORDER BY line").fetchall()
+    assert rows == [(1, "false_positive"), (2, "false_positive"), (3, "false_positive"), (4, "open")]
+
+
+def test_a_refused_dismissal_is_read_once(advised, monkeypatch):
+    advised.github.commits = [commit("lead", "web-flow")]
+    assert dismiss(advised) == ["open"] and len(advised.events("dismissal_refused")) == 1
+    monkeypatch.setattr(advised.github, "list_review_comments", lambda *_: pytest.fail("read again"))
+    advised.sweep()
+
+
+def test_a_blocker_cannot_be_dismissed(lab):
+    assert set(dismiss(lab)) == {"open"} and lab.github.statuses[-1][0] == "failure"
+    # This person is on the operator's list, and GitHub does not call them a collaborator: no new review either.
+    assert not lab.events("finding_dismissed") and len(lab.prompts) == 1
 
 
 def test_stored_comments_are_read_in_bounded_queries(lab, monkeypatch):

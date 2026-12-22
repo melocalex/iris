@@ -187,7 +187,7 @@ def execute_pr_review(
     )
     validated = follow.review
     carried = {id(f) for f in follow.carried}
-    visible, fingerprints = feedback.apply_feedback(mem.conn, repo, validated, diff)
+    visible, fingerprints = feedback.apply_feedback(mem.conn, repo, validated, diff, pr_num)
     hidden = len(validated.findings) - len(visible)
     shown = {id(f) for f in visible}
     commentable = review.parse_commentable_lines(diff)
@@ -207,7 +207,7 @@ def execute_pr_review(
     display.findings = visible
     if hidden:
         # Append, never replace: the summary may describe a real blocker that is still shown.
-        note = f"{hidden} repeated advisory finding(s) hidden by local operator feedback."
+        note = f"{hidden} repeated advisory finding(s) hidden by earlier feedback."
         display.summary = f"{validated.summary}\n\n{note}" if validated.summary else note
     markdown = review.render_github_review(display, body_findings=body_only)
 

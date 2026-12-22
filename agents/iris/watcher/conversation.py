@@ -2,10 +2,11 @@
 
 - `@<handle> review` asks for one more review of the current commit.
 - A reply to an inline comment of Iris asks for one more review, with the reply as (untrusted) input.
+- `@<handle> dismiss: <reason>` as such a reply hides that advice. See `feedback.decide`.
 - `@<handle> release <sha>: <reason>` turns the commit status green. See `status.parse_release_command`.
 
 Python decides each action from fields that GitHub authenticates: login, association, account type, time.
-Comment text never chooses an action, except for the two exact commands. The watcher reads these comments
+Comment text never chooses an action, except for the three exact commands. The watcher reads these comments
 from the GitHub API. The optional webhook only wakes the watcher: nothing here comes from a delivery.
 """
 from __future__ import annotations
@@ -15,13 +16,14 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable
 
 from core import db, shield
 from core.memory import Memory
 
-from .. import status
+from .. import feedback, status
 
 WINDOW = timedelta(hours=24)
 MAX_ROUNDS_PER_HEAD = 2  # a comment costs money: bound what one commit can ask for
@@ -30,6 +32,7 @@ MAX_REPLY_CHARS = 1500
 MAX_REQUESTS = 1000
 MAX_LISTED_COMMITS = 250  # GitHub lists no more commits of one PR
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_DISMISS_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+dismiss\s*:(.*)", re.I | re.S)
 _REVIEW_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+review\s*", re.I)
 
 # (PR number, head SHA) -> time of the last review, for reviews that were not clean
@@ -90,14 +93,17 @@ def collect(
     release: Callable[[str, str, str], None] | None = None,
 ) -> dict[str, int]:
     """Store new review requests and apply releases. Returns how many of each."""
-    counts = {"requests": 0, "releases": 0}
+    counts = {"requests": 0, "releases": 0, "dismissals": 0}
     heads = {int(pr["number"]): (pr, str((pr.get("head") or {}).get("sha") or "")) for pr in prs}
     if not any((number, sha) in last_reviews for number, (_, sha) in heads.items()):
         return counts
     since = (datetime.now(timezone.utc) - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     comments = github.list_comments_since(repo, "issues", since)
-    keys = json.dumps([f"release:{repo}:{c['id']}" for c in comments])
+    inline = github.list_comments_since(repo, "pulls", since)
+    keys = json.dumps(
+        [f"release:{repo}:{c['id']}" for c in comments] + [f"dismiss:{repo}:{c['id']}" for c in inline]
+    )
     with closing(db.connect(db_path)) as conn:
         requests = load_requests(conn, repo)
         done = {
@@ -107,6 +113,10 @@ def collect(
             )
         }
     seen = {cid for rounds in requests.values() for r in rounds for cid in r["comment_ids"]}
+
+    @cache
+    def commits(number: int) -> list[dict[str, Any]]:
+        return github.get_pr_commits(repo, number)
 
     def current(comment: dict[str, Any], number: int) -> tuple[dict[str, Any], str] | None:
         """The PR and head for a comment that a person wrote after the last review of that head."""
@@ -121,6 +131,14 @@ def collect(
     def may_ask(comment: dict[str, Any], pr: dict[str, Any]) -> bool:
         author = _login(comment).lower()
         return author == _login(pr).lower() or comment.get("author_association") in _TRUSTED
+
+    def dismissal(comment: dict[str, Any]) -> str:
+        """The reason, when a person whom the operator trusts writes the exact command."""
+        known = _login(comment).lower() in {login.lower() for login in release_logins}
+        if not known or comment.get("updated_at") != comment["created_at"]:
+            return ""
+        command = _DISMISS_COMMAND.fullmatch(str(comment.get("body") or ""))
+        return command[2].strip() if command and command[1].lower() == handle.lower() else ""
 
     new: dict[tuple[int, str], dict[str, Any]] = {}
 
@@ -154,29 +172,52 @@ def collect(
                 was_edited=comment.get("updated_at") != comment["created_at"],
             )
             # Whoever wrote a commit is an author too, even when another account opened the PR.
-            if ok and not _may_have_written(_login(comment), sha, github.get_pr_commits(repo, number)):
+            if ok and not _may_have_written(_login(comment), sha, commits(number)):
                 released.append((number, sha, comment, note))
 
     replies: dict[int, list[dict[str, Any]]] = {}
-    for comment in github.list_comments_since(repo, "pulls", since):
+    for comment in inline:
         number = int(str(comment["pull_request_url"]).rsplit("/", 1)[1])
         found = current(comment, number)
-        if comment.get("in_reply_to_id") and found is not None and may_ask(comment, found[0]):
+        if f"dismiss:{repo}:{comment['id']}" in done:
+            continue
+        if comment.get("in_reply_to_id") and found is not None and (may_ask(comment, found[0]) or dismissal(comment)):
             replies.setdefault(number, []).append(comment)
+    threads: list[tuple[int, dict[str, Any], dict[str, Any]]] = []  # PR number, reply, comment of Iris
     for number, new_replies in replies.items():
         # One request for each PR with a new reply: the thread can be older than the time window.
         parents = {c["id"]: c for c in github.list_review_comments(repo, number)}
         for comment in sorted(new_replies, key=lambda c: c["id"]):
             parent = parents.get(comment["in_reply_to_id"])
-            if parent is None or _login(parent).lower() != github.login().lower():
-                continue
-            ask(number, heads[number][1], comment, {
-                "author": _login(comment),
-                "is_pr_author": _login(comment).lower() == _login(heads[number][0]).lower(),
+            if parent is not None and _login(parent).lower() == github.login().lower():
+                threads.append((number, comment, parent))
+
+    def place(number: int, parent: dict[str, Any]) -> tuple[Any, ...]:
+        """GitHub says where the comment is. No text of a comment selects the finding."""
+        return number, parent.get("original_commit_id"), parent.get("path"), parent.get("original_line")
+
+    findings: dict[tuple[Any, ...], int] = {}
+    if places := {place(number, parent) for number, comment, parent in threads if dismissal(comment)}:
+        with closing(db.connect(db_path)) as conn:
+            findings = feedback.find_at(conn, repo, places)
+    dismissed: list[tuple[int, int, dict[str, Any], str]] = []
+    refused: list[tuple[int, dict[str, Any]]] = []
+    for number, comment, parent in threads:
+        pr, sha = heads[number]
+        author, note = _login(comment), dismissal(comment)
+        finding = findings.get(place(number, parent)) if note and author.lower() != _login(pr).lower() else None
+        if finding and not _may_have_written(author, sha, commits(number)):
+            dismissed.append((number, finding, comment, note))
+        elif may_ask(comment, pr):
+            ask(number, sha, comment, {
+                "author": author,
+                "is_pr_author": author.lower() == _login(pr).lower(),
                 "path": comment.get("path"),
                 "finding": str(parent.get("body") or "").split("\n", 1)[0][:300],
                 "reply": shield.mask_pii(str(comment.get("body") or ""))[:MAX_REPLY_CHARS],
             })
+        else:
+            refused.append((number, comment))
 
     for number, sha, comment, note in released:
         # Status first: a crash before the event repeats the same write, and never loses the release.
@@ -186,12 +227,33 @@ def collect(
         for number, sha, comment, note in released:
             mem.event(
                 "review_released",
-                {"repo": repo, "pr_number": number, "head_sha": sha, "reason": note[:500]},
+                {"repo": repo, "pr_number": number, "head_sha": sha, "reason": shield.mask_pii(note)[:500]},
                 actor=_login(comment),
                 source_type="github:comment",
                 dedup_key=f"release:{repo}:{comment['id']}",
             )
             mem.release_blockers(repo, number)
+        for number, finding, comment, note in dismissed:
+            try:
+                feedback.decide(conn, finding)
+                counts["dismissals"] += 1
+            except ValueError:
+                pass  # Another person already dismissed it. The event below makes Iris read this comment once.
+            mem.event(
+                "finding_dismissed",
+                {"repo": repo, "pr_number": number, "finding_id": finding, "reason": shield.mask_pii(note)[:500]},
+                actor=_login(comment),
+                source_type="github:comment",
+                dedup_key=f"dismiss:{repo}:{comment['id']}",
+            )
+        for number, comment in refused:  # read once, too
+            mem.event(
+                "dismissal_refused",
+                {"repo": repo, "pr_number": number},
+                actor=_login(comment),
+                source_type="github:comment",
+                dedup_key=f"dismiss:{repo}:{comment['id']}",
+            )
         for (number, sha), entry in new.items():
             mem.event(
                 "review_request",

@@ -21,7 +21,7 @@ python -m agents.iris.feedback store/iris.db --false-positive 42
 python -m agents.iris.feedback store/iris.db --restore 42
 ```
 
-The list shows the 100 most recent eligible rows in ID, repository, PR, file, line, claim, status and expiry order. Protect the terminal output as review data. Each decision applies to exact repetitions of a model advisory within the same repository and file for 30 days. The fingerprint includes category, severity, claim, the added line and up to two surrounding diff lines on each side. A restore clears all matching decisions. Expiration ends filtering while preserving the historical disposition.
+The list shows the 100 most recent eligible rows in ID, repository, PR, file, line, claim, status and expiry order. Protect the terminal output as review data. Each decision applies to exact repetitions of a model advisory within the same repository and file for 30 days. On the PR of the decision, it applies to all advice of the same category about the same quoted line. The fingerprint includes category, severity, claim, the added line and up to two surrounding diff lines on each side. A restore clears all matching decisions. Expiration ends filtering while preserving the historical disposition.
 
 The display filter runs after verdict calculation. It retains the original findings in SQLite and reports the count hidden. It cannot create a clean verdict or an approval request. Deterministic checks, blockers, unproven findings and security, integrity, concurrency and cross-repository findings are ineligible. No model-facing tool can set feedback. The database upgrades from version 1 to 2 using the existing pre-migration backup. Old findings have no source fingerprint and remain ineligible.
 

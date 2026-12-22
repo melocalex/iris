@@ -82,7 +82,7 @@ def test_f3_hidden_advisory_keeps_blocker_summary(tmp_path) -> None:
 
     assert out["verdict"] == "blocker" and out["hidden_advisories"] == 1
     assert "Unvalidated input reaches run()." in out["markdown"]
-    assert "hidden by local operator feedback" in out["markdown"]
+    assert "hidden by earlier feedback" in out["markdown"]
     final_state, final_desc = statuses[-1]
     assert final_state == "failure"
     assert "Unvalidated input" in final_desc and "hidden" not in final_desc

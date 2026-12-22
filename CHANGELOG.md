@@ -17,6 +17,10 @@
 - `review.webhook` (off by default): signed GitHub events wake the watcher, so Iris reacts in seconds. A delivery starts a sweep and nothing else. The sweep reads all facts from the GitHub API. Needs `IRIS_WEBHOOK_SECRET`.
 - The webhook receiver closes a connection that sends nothing for 10 seconds.
 - New metric: `iris_webhook_wakes_total`.
+### Dismiss advice ([guide](docs/pull-request-reviews.md#dismiss-advice))
+- A login in `release_logins` can answer a finding with `@iris dismiss: <reason>`. Iris hides that advice on later commits of the PR, for 30 days. Blockers, security findings and Stage 0 findings cannot be dismissed. The PR author and the commit writers cannot dismiss.
+- **Behavior change:** operator feedback also hides the same kind of advice about the same quoted line on the PR of the decision, not only an exact repeat.
+- New metric: `iris_dismissals_total`.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
