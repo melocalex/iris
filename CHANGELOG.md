@@ -8,6 +8,7 @@
 - **Comments** (`review.pr_comments`, off by default): `@iris review` and replies to findings start another review of the same commit, at most two for each commit. `@iris release <sha>: <reason>` now works. The guide described it, but no code called it.
 - The last step of a review tool loop has no tools, so the review ends with an answer. The Anthropic adapter marks tool loops for the prompt cache.
 - SQLite schema version 3 adds `review_findings.evidence`. Iris makes a backup before the upgrade. **Breaking:** an older version of Iris refuses the upgraded database.
+- **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.

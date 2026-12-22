@@ -107,7 +107,7 @@ python -m agents.iris --preflight examples/orders.diff   # Stage 0 on one diff
 | `agents/iris/preflight.py`, `agents/iris/analyzers/` | **Stage 0**: SQL dialects, ORM migrations, Python AST, JS/TS and optional data flow. |
 | `agents/iris/watcher/` | PR review pipeline (`review_runner.py`), follow-up, comments, layers, batches, routing and the sweep loop. |
 | `tests/` | Offline suite for the gates and the mechanics. |
-| `evals/` | Synthetic eval cases (`cases.py`), the runner and history replay. |
+| `evals/` | Synthetic eval cases (`cases.py`), the runner, history replay and the opt-in live measurement (`review_quality.py`). |
 | `docs/` | User and operator guides. |
 
 ## Domain rules
