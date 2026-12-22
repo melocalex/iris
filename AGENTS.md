@@ -132,6 +132,8 @@ Each rule is an order. The _Why_ line gives the cause.
   _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
 - A linter never reads settings from the PR, and a linter that did not finish is a coverage gap.
   _Why:_ the PR author could otherwise switch the linter off. (`agents/iris/analyzers/linters.py`)
+- A team preference hides only advice, and Python decides that. Only the operator or a login in `release_logins` writes one.
+  _Why:_ its text reaches the model in every later review of the repository. (`agents/iris/preferences.py`)
 - On a (category, path, line) collision, the more severe finding wins.
   _Why:_ a shallow layer's `fix` must not swallow a deeper layer's `blocker`. (`core/review/schema.py`)
 - Iris never merges. No `merge` method exists, and none may be added. `APPROVE` happens only after an operator

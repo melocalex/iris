@@ -60,12 +60,13 @@ def find_at(conn, repo, places):
     """Map each place (PR number, commit, path, line) to its finding, when that finding can receive feedback.
 
     Any second finding at the place makes it ambiguous, also a withdrawn one: its comment is still on the PR.
+    A hidden finding has no comment, so it does not count.
     """
     rows = conn.execute(
         "SELECT r.pr_number, r.head_sha, r.path, r.line, MAX(f.finding_id) FROM json_each(?) AS p "
         "JOIN review_findings AS r ON r.repo=? AND r.pr_number=json_extract(p.value,'$[0]') "
         "AND r.head_sha=json_extract(p.value,'$[1]') AND r.path=json_extract(p.value,'$[2]') "
-        "AND r.line=json_extract(p.value,'$[3]') LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
+        "AND r.line=json_extract(p.value,'$[3]') AND NOT r.hidden LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
         "GROUP BY r.pr_number, r.head_sha, r.path, r.line "
         "HAVING COUNT(f.finding_id)=1 AND COUNT(*)=1 AND MAX(r.status) IN ('open','false_positive')",
         (json.dumps(list(places)), repo),

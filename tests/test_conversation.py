@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agents.iris import feedback, runtime
+from agents.iris import feedback, preferences, runtime
 from agents.iris.watcher import conversation
 from core import db
 from core.config import AgentConfig
@@ -123,7 +123,8 @@ class Lab:
 @pytest.fixture
 def lab(tmp_path):
     lab = Lab(tmp_path / "db")
-    assert lab.sweep() == (1, "failure") and not lab.github.calls  # nothing to discuss before a review
+    assert lab.sweep() == (1, "failure")
+    lab.github.calls.clear()
     return lab
 
 
@@ -279,6 +280,9 @@ def test_clean_review_ignores_comments(tmp_path):
     lab.answer = {"coverage": "complete", "findings": []}
     lab.sweep()
     lab.github.comment("@iris review")
+    assert lab.sweep() == (1, "success")
+    lab.cfg = replace(lab.cfg, release_logins=())  # nobody can teach a preference, so there is nothing to read
+    lab.github.calls.clear()
     assert lab.sweep() == (1, "success") and not lab.github.calls
 
 
@@ -534,6 +538,98 @@ def test_stored_comments_are_read_in_bounded_queries(lab, monkeypatch):
                 Memory(conn).event("review_request", data, source_type="t", dedup_key=f"{repo}{n}")
         found = conversation.load_requests(conn, "org/api")
         assert list(found) == [(3, SHA), (4, SHA), (5, SHA)] and all(r[0]["repo"] == "org/api" for r in found.values())
+
+
+def preferences_of(lab):
+    with closing(db.connect(lab.path)) as conn:
+        return preferences.active(conn, "org/api")
+
+
+def test_a_trusted_person_teaches_a_preference_once(lab):
+    lab.github.comment("@Iris remember: no advice about\ndocstrings, ask me@example.org", "lead")
+    lab.github.comment("@iris remember: check each new route for a rate limit", "lead", inline_to=100)
+    assert lab.sweep() == (1, "failure")  # no new review: it applies to later ones
+    known = preferences_of(lab)
+    assert list(known) == ["P1", "P2"] and known["P2"] == "check each new route for a rate limit"
+    assert known["P1"] == "no advice about docstrings, ask [email omitted]"
+    assert [e["preference"] for e in lab.events("preference_added")] == ["P1", "P2"]
+    with closing(db.connect(lab.path)) as conn:
+        assert conn.execute("SELECT DISTINCT author FROM review_preferences").fetchall() == [("lead",)]
+        preferences.remove(conn, "P1")
+    lab.sweep()  # GitHub still lists the comment. What the operator removed does not come back.
+    assert list(preferences_of(lab)) == ["P2"] and len(lab.events("preference_added")) == 2
+
+
+@pytest.mark.parametrize(
+    "body,options",
+    [
+        ("@iris remember: x", dict(login="stranger")),
+        ("@iris remember: x", dict(login="colleague", author_association="OWNER")),
+        ("@iris remember: x", dict(login="author")),  # in `release_logins`, but opened this PR
+        ("@iris remember: x", dict(login="lead", updated_at="2099-01-01T00:00:00Z")),
+        ("@iris remember: x", dict(login="lead", user=person("lead", "Bot"))),
+        ("@iris remember:  ", dict(login="lead")),
+        ("@iris remember: " + "x" * 301, dict(login="lead")),
+        ("@other remember: x", dict(login="lead")),
+        ("> @iris remember: x", dict(login="lead")),
+        ("please @iris remember: x", dict(login="lead")),
+        ("@iris remember: x", dict(login="lead", issue_url="https://api.github.com/repos/org/api/issues/8")),
+    ],
+)
+def test_who_cannot_teach(lab, body, options):
+    lab.github.comment(body, **options)
+    assert lab.sweep() == (1, "failure")
+    assert not preferences_of(lab) and not lab.events("preference_added")
+
+
+def test_the_writer_of_a_commit_cannot_teach_and_the_refusal_is_read_once(lab):
+    lab.github.commits = [commit("lead", "web-flow")]
+    lab.github.comment("@iris remember: x", "lead")
+    lab.github.comment("@iris remember: y", "lead", inline_to=100)
+    lab.sweep()
+    assert not preferences_of(lab) and len(lab.events("preference_refused")) == 2
+    lab.github.commits = None  # a second read would fail
+    lab.sweep()
+    assert len(lab.events("preference_refused")) == 2 and len(lab.prompts) == 1
+
+
+def test_ids_of_the_two_kinds_of_comments_do_not_collide(lab):
+    lab.github.comment("@iris remember: x", "lead", id=5000)
+    lab.github.comment("@iris remember: y", "lead", inline_to=100, id=5000)
+    lab.sweep()
+    assert list(preferences_of(lab).values()) == ["x", "y"]
+
+
+def test_all_commands_in_one_sweep(advised):
+    """Each one writes to the database. A transaction that stays open would stop all of them, sweep after sweep."""
+    lab = advised
+    lab.github.comment("@iris dismiss: we name it in the caller", "lead", inline_to=100)
+    lab.github.comment("@iris remember: x", "lead", inline_to=100)
+    lab.github.comment("@iris remember: y", "lead")
+    lab.github.comment("why?", inline_to=100)
+    lab.github.comment(f"@iris release {SHA[:7]}: checked by hand", "lead")
+    lab.sweep()
+    assert sorted(preferences_of(lab).values()) == ["x", "y"]
+    assert [len(lab.events(k)) for k in ("finding_dismissed", "review_released", "review_request")] == [1, 1, 1]
+    lab.sweep()
+    assert len(lab.events("preference_added")) == 2
+
+
+def test_teaching_works_when_no_pull_request_has_a_problem(tmp_path):
+    lab = Lab(tmp_path / "db")
+    lab.answer = {"coverage": "complete", "findings": []}
+    lab.sweep()
+    lab.github.comment("@iris remember: x", "lead")
+    assert lab.sweep() == (1, "success") and preferences_of(lab) == {"P1": "x"}
+
+
+def test_a_preference_does_not_hide_advice_that_is_already_on_the_pr(advised):
+    """The person can dismiss that advice. A preference is for advice that Iris did not give yet."""
+    advised.github.comment("@iris remember: x", "lead")
+    advised.sweep()
+    assert preferences_of(advised) == {"P1": "x"}
+    body = push(advised, "b" * 40, {**NIT, "preference": "P1"})["body"]
+    assert NIT["claim"] in body and "They hide 0 advisory" in body
 
 
 def test_configuration():

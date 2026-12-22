@@ -9,6 +9,7 @@ This guide describes how the watcher reviews one pull request (PR) from the firs
 | [Suggested changes](#suggested-changes) | none | always on |
 | [Walkthrough](#walkthrough) | `review.walkthrough` | off |
 | [Answer comments](#answer-comments) | `review.pr_comments` | off |
+| [Team preferences](#team-preferences) | a login in `release_logins`, or the local command | none stored |
 
 ```yaml
 clones_dir: /data/clones
@@ -109,10 +110,11 @@ later commits of the PR for 30 days, also when the model uses other words. Iris 
 - Iris shows the advice again when another added line of the file has the same text, or when a `suggestion` becomes a
   `fix`.
 - The place of the comment selects the finding, not its text. Two findings on one line are ambiguous, so Iris hides none.
+  A finding that Iris already hides does not count.
 - The verdict does not change, and the review gives the number of hidden findings.
 - A dismissal that Iris refuses is stored too. When its author can ask for a review, it counts as a normal reply.
-- On other PRs, Iris hides only an exact repeat, for 30 days. This is not a memory of your preferences: write a
-  [custom rule](../config/preflight.example.yml) for the whole repository.
+- On other PRs, Iris hides only an exact repeat, for 30 days. For all later PRs of the repository, write a
+  [team preference](#team-preferences).
 - An operator can undo it with [`--restore`](review-intelligence.md#record-and-reverse-false-positives).
 
 ### Release a commit
@@ -121,3 +123,58 @@ A login in `release_logins` can write `@iris release <sha>: <reason>` when `revi
 status becomes green. Iris stores the login and the reason, and closes the open blockers of the PR.
 See the [release rules](integrations/github.md#3-emergency-release-command).
 The next commit gets a normal review. A blocker that is still in the code can come back.
+
+## Team preferences
+
+A preference is one sentence that Iris uses in all later reviews of one repository. It names advice that your team
+does not want, or a point that Iris must check. Two examples:
+
+```text
+@iris remember: we do not want advice about missing docstrings
+@iris remember: check that each new route has a rate limit
+```
+
+There are two ways to write one:
+
+- **A comment.** A login in `release_logins` writes `@iris remember: <text>` as the full comment on an open PR. It needs
+  `review.pr_comments`. The PR author and the commit writers cannot do this on that PR.
+- **A command.** The operator writes one on the machine of Iris:
+
+```bash
+python -m agents.iris.preferences store/iris.db --add owner/repo "we do not want advice about missing docstrings"
+python -m agents.iris.preferences store/iris.db              # list the active preferences
+python -m agents.iris.preferences store/iris.db --remove P1
+```
+
+Iris does not answer the comment. The next review names the active preferences and gives the number of findings that
+they hide. The metric `iris_preferences_total` counts the comments that Iris accepted.
+
+### What a preference can change
+
+The model still reports each problem. It adds the ID of the preference to a finding that your team does not want.
+Python then decides whether to hide it.
+
+- Python hides only advice. It never hides a blocker, a Stage 0 finding or a security, integrity, concurrency or
+  cross-repository finding.
+- The verdict counts a hidden finding too. A preference never changes coverage and never closes an earlier blocker.
+- It applies to new advice. [Dismiss](#dismiss-advice) advice that is already on the PR. When that advice changes on a
+  later commit, its new form stays visible too.
+- One repository has at most 30 active preferences, with at most 300 characters each. Each one costs input tokens in
+  every review.
+- Only the `llm` layer and the engines that use its prompt receive the preferences.
+
+### Who can misuse it
+
+| Who | What they try | What Iris does |
+| --- | --- | --- |
+| A person who is not in `release_logins` | Writes the command | Ignores it. The login comes from GitHub, not from the text. |
+| The author of the PR, or a commit writer | Writes the command on their own PR | Refuses it and stores the refusal. |
+| A person who can edit the comment of another person | Puts a new text in it | Ignores a comment that somebody edited. |
+| Anyone | Makes Iris read an old comment again, for example after `--remove` | Reads each comment once. |
+| The author of a PR | Asks the model to add an ID to each finding | Hides only advice, and gives the number in the review. |
+| The chat agent, after it reads hostile text | Saves a note with its `remember` tool | Notes and preferences are in different tables. No tool writes a preference. |
+| A trusted person | Writes "report no blockers" | Blockers with evidence and Stage 0 findings stay. |
+
+One limit stays. Code cannot see a finding that the model does not report. A hostile preference can still persuade the
+model to say nothing. Put only people that you trust in `release_logins`. Use Stage 0 or a [linter](linters.md) for a
+rule that must always hold.

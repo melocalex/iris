@@ -4,9 +4,10 @@
 - A reply to an inline comment of Iris asks for one more review, with the reply as (untrusted) input.
 - `@<handle> dismiss: <reason>` as such a reply hides that advice. See `feedback.decide`.
 - `@<handle> release <sha>: <reason>` turns the commit status green. See `status.parse_release_command`.
+- `@<handle> remember: <text>` stores a preference for later reviews of the repository. See `preferences`.
 
 Python decides each action from fields that GitHub authenticates: login, association, account type, time.
-Comment text never chooses an action, except for the three exact commands. The watcher reads these comments
+Comment text never chooses an action, except for the four exact commands. The watcher reads these comments
 from the GitHub API. The optional webhook only wakes the watcher: nothing here comes from a delivery.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Any, Callable
 from core import db, shield
 from core.memory import Memory
 
-from .. import feedback, status
+from .. import feedback, preferences, status
 
 WINDOW = timedelta(hours=24)
 MAX_ROUNDS_PER_HEAD = 2  # a comment costs money: bound what one commit can ask for
@@ -33,6 +34,7 @@ MAX_REQUESTS = 1000
 MAX_LISTED_COMMITS = 250  # GitHub lists no more commits of one PR
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _DISMISS_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+dismiss\s*:(.*)", re.I | re.S)
+_REMEMBER_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+remember\s*:(.*)", re.I | re.S)
 _REVIEW_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+review\s*", re.I)
 
 # (PR number, head SHA) -> time of the last review, for reviews that were not clean
@@ -92,10 +94,11 @@ def collect(
     release_logins: tuple[str, ...] = (),
     release: Callable[[str, str, str], None] | None = None,
 ) -> dict[str, int]:
-    """Store new review requests and apply releases. Returns how many of each."""
-    counts = {"requests": 0, "releases": 0, "dismissals": 0}
+    """Store new review requests and preferences, and apply releases. Returns how many of each."""
+    counts = {"requests": 0, "releases": 0, "dismissals": 0, "preferences": 0}
     heads = {int(pr["number"]): (pr, str((pr.get("head") or {}).get("sha") or "")) for pr in prs}
-    if not any((number, sha) in last_reviews for number, (_, sha) in heads.items()):
+    # A trusted person can teach a preference on any open PR, so then the last reviews do not matter.
+    if not heads or not (release_logins or any((n, sha) in last_reviews for n, (_, sha) in heads.items())):
         return counts
     since = (datetime.now(timezone.utc) - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -103,6 +106,8 @@ def collect(
     inline = github.list_comments_since(repo, "pulls", since)
     keys = json.dumps(
         [f"release:{repo}:{c['id']}" for c in comments] + [f"dismiss:{repo}:{c['id']}" for c in inline]
+        + [f"remember:{repo}:issues:{c['id']}" for c in comments]
+        + [f"remember:{repo}:pulls:{c['id']}" for c in inline]
     )
     with closing(db.connect(db_path)) as conn:
         requests = load_requests(conn, repo)
@@ -132,13 +137,31 @@ def collect(
         author = _login(comment).lower()
         return author == _login(pr).lower() or comment.get("author_association") in _TRUSTED
 
-    def dismissal(comment: dict[str, Any]) -> str:
-        """The reason, when a person whom the operator trusts writes the exact command."""
+    def trusted_command(comment: dict[str, Any], pattern: re.Pattern[str]) -> str:
+        """The text after the colon, when a person whom the operator trusts writes the exact command."""
         known = _login(comment).lower() in {login.lower() for login in release_logins}
         if not known or comment.get("updated_at") != comment["created_at"]:
             return ""
-        command = _DISMISS_COMMAND.fullmatch(str(comment.get("body") or ""))
+        command = pattern.fullmatch(str(comment.get("body") or ""))
         return command[2].strip() if command and command[1].lower() == handle.lower() else ""
+
+    def dismissal(comment: dict[str, Any]) -> str:
+        return trusted_command(comment, _DISMISS_COMMAND)
+
+    taught: list[tuple[int, dict[str, Any], str, str]] = []  # an empty text is a refusal
+
+    def is_preference(comment: dict[str, Any], number: int, kind: str) -> bool:
+        """Read the command on any open PR. It is about later reviews, so the last review does not matter."""
+        text = trusted_command(comment, _REMEMBER_COMMAND)
+        if not text or number not in heads or (comment.get("user") or {}).get("type") != "User":
+            return False
+        key = f"remember:{repo}:{kind}:{comment['id']}"
+        if key not in done:
+            pr, sha = heads[number]
+            author = _login(comment)
+            own = author.lower() == _login(pr).lower() or _may_have_written(author, sha, commits(number))
+            taught.append((number, comment, key, "" if own else text))
+        return True
 
     new: dict[tuple[int, str], dict[str, Any]] = {}
 
@@ -153,6 +176,8 @@ def collect(
     released: list[tuple[int, str, dict[str, Any], str]] = []
     for comment in comments:
         number = int(str(comment["issue_url"]).rsplit("/", 1)[1])
+        if is_preference(comment, number, "issues"):
+            continue
         found = current(comment, number)
         if found is None:
             continue
@@ -178,6 +203,8 @@ def collect(
     replies: dict[int, list[dict[str, Any]]] = {}
     for comment in inline:
         number = int(str(comment["pull_request_url"]).rsplit("/", 1)[1])
+        if is_preference(comment, number, "pulls"):
+            continue
         found = current(comment, number)
         if f"dismiss:{repo}:{comment['id']}" in done:
             continue
@@ -253,6 +280,19 @@ def collect(
                 actor=_login(comment),
                 source_type="github:comment",
                 dedup_key=f"dismiss:{repo}:{comment['id']}",
+            )
+        for number, comment, key, text in taught:
+            payload = {"repo": repo, "pr_number": number}
+            try:
+                if not text:
+                    raise ValueError("Nobody can teach on a PR that they wrote")
+                payload["preference"] = preferences.add(conn, repo, text, _login(comment))
+                counts["preferences"] += 1
+            except ValueError as exc:
+                payload["refused"] = str(exc)
+            mem.event(  # A crash before this line stores nothing twice: the same text keeps its ID.
+                "preference_refused" if "refused" in payload else "preference_added",
+                payload, actor=_login(comment), source_type="github:comment", dedup_key=key,
             )
         for (number, sha), entry in new.items():
             mem.event(

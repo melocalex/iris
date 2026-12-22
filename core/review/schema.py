@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Collection
 
 from .. import shield
 from .diff import parse_patches
@@ -41,6 +41,7 @@ class Finding:
     analysis_limit: str = ""
     model_advisory: bool = False
     deterministic: bool = False  # from Stage 0, never from a model
+    preference: str = ""  # ID of the team preference that asks not to show this, as the model says
 
 
 @dataclass
@@ -172,6 +173,7 @@ def validate_review_dict(
     diff: str | None = None,
     coverage_gaps: tuple[str, ...] = (),
     walkthrough: bool = False,
+    preferences: Collection[str] = (),
 ) -> ReviewResult:
     """Validate structured JSON returned by an LLM or OCR engine and normalize edge cases.
 
@@ -200,7 +202,8 @@ def validate_review_dict(
     findings: list[Finding] = stage0_findings(stage0_alerts)
     # Model findings deduplicated by (category, path, line); on a collision the MORE severe one wins,
     # so a shallow `fix` listed first can never swallow a deeper `blocker` on the same line.
-    model_findings: dict[tuple[str, str, int | None], Finding] = {}
+    # A finding that names a preference can be hidden, so it never takes the place of one that does not.
+    model_findings: dict[tuple[str, str, int | None, bool], Finding] = {}
     for i, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
@@ -233,7 +236,14 @@ def validate_review_dict(
         if patches is not None:
             suggestion = _one_line_suggestion(suggestion, patches.get(path), path, line, evidence)
 
-        dedup_key = (cat, path or "", line)
+        advisory = str(item.get("severity")).strip().lower() in ("fix", "suggestion") and cat not in (
+            "unproven", "security", "integrity", "concurrency", "cross-repo"
+        )
+        # A name that cannot hide this finding does not count, so the same problem does not appear twice.
+        preference = str(item.get("preference") or "").strip()
+        if not advisory or preference not in preferences:
+            preference = ""
+        dedup_key = (cat, path or "", line, bool(preference))
         kept = model_findings.get(dedup_key)
         if kept is not None and sev_rank[kept.severity] <= sev_rank[sev]:
             continue
@@ -251,9 +261,9 @@ def validate_review_dict(
                 path=path,
                 line=line,
                 code_suggestion=suggestion,
-                model_advisory=(str(item.get("severity")).strip().lower() in ("fix", "suggestion")
-                                and cat not in ("unproven", "security", "integrity", "concurrency", "cross-repo")),
+                model_advisory=advisory,
                 analysis_limit=str(item.get("analysis_limit") or "").strip(),
+                preference=preference,
             )
         )
 

@@ -160,6 +160,7 @@ def follow_up(
                 states.append(entry)
                 replaced.append((entry, repeat))
                 closed[prior["row_id"]] = "withdrawn"
+                repeat.preference = ""  # a preference applies to new advice, and this one is already on the PR
                 continue
             if repeat.evidence == prior["evidence"]:
                 findings.remove(repeat)  # the same report again: the comment is already on the PR

@@ -24,6 +24,12 @@
 - A login in `release_logins` can answer a finding with `@iris dismiss: <reason>`. Iris hides that advice on later commits of the PR, for 30 days. Blockers, security findings and Stage 0 findings cannot be dismissed. The PR author and the commit writers cannot dismiss.
 - **Behavior change:** operator feedback also hides the same kind of advice about the same quoted line on the PR of the decision, not only an exact repeat.
 - New metric: `iris_dismissals_total`.
+### Team preferences ([guide](docs/pull-request-reviews.md#team-preferences))
+- A login in `release_logins` can write `@iris remember: <text>` on a PR of another person. The operator can use `python -m agents.iris.preferences`. Iris gives these preferences to the model in all later reviews of the repository.
+- The model names the preference on a finding, and Python decides whether to hide it. Python hides only advice. The verdict does not change, and the review gives the number of hidden findings.
+- SQLite schema version 4 adds `review_preferences` and `review_findings.hidden`. Iris makes a backup before the upgrade. **Breaking:** an older version of Iris refuses the upgraded database.
+- **Behavior change:** with `review.pr_comments` and a login in `release_logins`, the watcher reads new comments also when all open PRs are clean.
+- New metric: `iris_preferences_total`.
 ### Walkthrough ([guide](docs/pull-request-reviews.md#walkthrough))
 - `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
 ### Other

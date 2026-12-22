@@ -12,7 +12,7 @@ safe_link_hosts:
 mention_scope: operator       # operator | team | all (all requires public_profile in prod)
 operator_ids:
   - "YOUR_OPERATOR_ID"
-release_logins: []            # GitHub logins that may write `@iris release <sha>: <reason>` and `@iris dismiss: <reason>`
+release_logins: []            # GitHub logins that may write `@iris release <sha>: <reason>`, `@iris dismiss: <reason>` and `@iris remember: <text>`
 retention_days: 0             # 0 = disabled; >0 prunes ephemeral history older than N days
 
 llm:
@@ -45,7 +45,7 @@ review:
   max_batches: 1             # raise to opt into multiple native calls per review attempt
   diff_limit: 12000          # characters sent to the reviewer, tune for the provider context
   repo_context: false        # true = the llm layer can read the repository at the PR head (needs clones_dir)
-  pr_comments: false         # true = answer `@iris review`, `dismiss`, `release` and replies (needs post_reviews)
+  pr_comments: false         # true = answer `@iris review`, `dismiss`, `release`, `remember` and replies (needs post_reviews)
   walkthrough: false         # true = the review explains the change file by file
   webhook: false             # true = GitHub events wake the watcher at once (docs/webhook.md)
   watch_enabled: false  # opt in to GitHub App polling every 120 seconds

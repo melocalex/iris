@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Protocol
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS review_findings (
     line INTEGER,
     claim TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'withdrawn', 'false_positive')),
-    evidence TEXT  -- NULL for Stage 0 findings and rows older than version 3: these are never followed up
+    evidence TEXT,  -- NULL for Stage 0 findings and rows older than version 3: these are never followed up
+    hidden INTEGER NOT NULL DEFAULT 0  -- 1 when feedback or a preference hid it: it has no comment on the PR
 );
 CREATE INDEX IF NOT EXISTS ix_review_findings_pr ON review_findings(repo, pr_number, head_sha);
 
@@ -108,6 +109,16 @@ CREATE TABLE IF NOT EXISTS finding_feedback (
     expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_feedback_digest ON finding_feedback(digest);
+
+CREATE TABLE IF NOT EXISTS review_preferences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    repo TEXT NOT NULL COLLATE NOCASE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    removed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_review_preferences_repo ON review_preferences(repo, removed_at);
 
 CREATE TABLE IF NOT EXISTS runtime_state (
     key TEXT PRIMARY KEY,
@@ -179,8 +190,10 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> None:
         # CREATE TABLE IF NOT EXISTS does not change an existing table. The write lock makes the check and
         # the change one step when two processes start together.
         conn.execute("BEGIN IMMEDIATE")
-        if "evidence" not in {row[1] for row in conn.execute("PRAGMA table_info(review_findings)")}:
-            conn.execute("ALTER TABLE review_findings ADD COLUMN evidence TEXT")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(review_findings)")}
+        for name, kind in (("evidence", "TEXT"), ("hidden", "INTEGER NOT NULL DEFAULT 0")):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE review_findings ADD COLUMN {name} {kind}")
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

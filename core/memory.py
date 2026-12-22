@@ -198,11 +198,11 @@ class Memory:
         with self.conn:
             for i, f in enumerate(findings):
                 cur = self.conn.execute(
-                    "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status, evidence) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+                    "INSERT INTO review_findings (ts, repo, pr_number, head_sha, finding_key, severity, category, path, line, claim, status, evidence, hidden) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
                     (now, repo, pr_number, head_sha, f.get("id", f"F{i + 1}"), f.get("severity", "fix"),
                      f.get("category", "pattern"), f.get("path"), f.get("line"), str(f.get("claim", ""))[:500],
-                     f.get("evidence")),
+                     f.get("evidence"), bool(f.get("hidden"))),
                 )
                 if f.get("digest"):
                     self.conn.execute("INSERT INTO finding_feedback(finding_id,digest) VALUES (?,?)",

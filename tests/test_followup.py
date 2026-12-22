@@ -254,7 +254,7 @@ def test_upgrade_from_version_2(tmp_path):
         with closing(db.connect(path)) as conn:
             assert conn.execute("SELECT claim, evidence FROM review_findings").fetchall() == [("old", None)]
             assert not Memory(conn).open_findings("org/api", 5)
-            assert conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0] == "3"
+            assert conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0] == str(db.SCHEMA_VERSION)
     assert len(list(tmp_path.glob("iris.db.bak-pre-migrate-*"))) == 1
 
 
