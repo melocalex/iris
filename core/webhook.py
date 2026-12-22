@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
+READ_TIMEOUT_S = 10.0  # a caller that sends nothing must not hold a thread
+
 
 class _DeliveryCache:
     """Thread-safe bounded set of recently seen signed-body digests (replay protection)."""
@@ -45,7 +47,7 @@ def verify_github_signature(body: bytes, signature_header: str, secret: str) -> 
 
 
 def parse_webhook_action(event_name: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Normalize actionable GitHub webhook deliveries (`pull_request` and `issue_comment`)."""
+    """Normalize the GitHub webhook deliveries that can give Iris something to do."""
     action = str(payload.get("action") or "")
     repo = str(((payload.get("repository") or {}).get("full_name")) or "")
     if not repo:
@@ -71,6 +73,12 @@ def parse_webhook_action(event_name: str, payload: dict[str, Any]) -> dict[str, 
             "author": str(((comment.get("user") or {}).get("login")) or ""),
             "body": str(comment.get("body") or ""),
         }
+    if event_name == "pull_request_review_comment" and action == "created":
+        if not (payload.get("comment") or {}).get("in_reply_to_id"):
+            return None
+        return {"kind": "pr_reply", "repo": repo, "pr_number": int((payload.get("pull_request") or {}).get("number") or 0)}
+    if event_name == "check_suite" and action == "completed":
+        return {"kind": "checks_done", "repo": repo}
     return None
 
 
@@ -100,6 +108,8 @@ def start_webhook_server(
             backlog.release()
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = READ_TIMEOUT_S
+
         def do_POST(self) -> None:  # noqa: N802
             if self.path != "/webhook/github":
                 self._reply(404, {"error": "not_found"})

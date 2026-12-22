@@ -167,6 +167,8 @@ Each rule is an order. The _Why_ line gives the cause.
   (`tests/test_hygiene_and_leaks.py`)
 - `CREATE TABLE IF NOT EXISTS` never updates a `CHECK` constraint. A new status value needs a migration.
   _Why:_ an old table rejects the new value with `IntegrityError`. (`core/brake.py:_migrate_plan_status_check`)
+- A webhook delivery only wakes the watcher. Never pass its author, text or commit to a review or a release.
+  _Why:_ the sweep reads these facts from GitHub, so a leaked secret cannot start an action. (`agents/iris/runtime.py`)
 - Webhook replay protection keys on the digest of the signed body, never on `X-GitHub-Delivery`.
   _Why:_ the header is outside the HMAC. A replayer can change it freely. (`core/webhook.py`)
 - Discord cuts a message at 1950 characters and Telegram at 4000. Never put a security notice after model text.

@@ -5,8 +5,8 @@
 - `@<handle> release <sha>: <reason>` turns the commit status green. See `status.parse_release_command`.
 
 Python decides each action from fields that GitHub authenticates: login, association, account type, time.
-Comment text never chooses an action, except for the two exact commands. The watcher polls these comments,
-so there is no inbound endpoint that a third party could call.
+Comment text never chooses an action, except for the two exact commands. The watcher reads these comments
+from the GitHub API. The optional webhook only wakes the watcher: nothing here comes from a delivery.
 """
 from __future__ import annotations
 

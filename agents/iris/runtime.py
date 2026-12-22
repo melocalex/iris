@@ -8,6 +8,7 @@ import time
 from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
+from core.webhook import start_webhook_server
 from .analyzers.linters import check_linters
 from .review_engines import LLMEngine, build_engines
 from .status import STATUS_CONTEXT
@@ -30,6 +31,8 @@ def validate_runtime(cfg):
         raise ValueError("review.repo_context requires llm.max_tool_steps of 2 or more")
     if cfg.pr_comments and not cfg.post_reviews:
         raise ValueError("review.pr_comments requires review.post_reviews")
+    if cfg.webhook and not cfg.watch_enabled:
+        raise ValueError("review.webhook requires review.watch_enabled")
     check_linters(cfg.linters)
     if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
@@ -155,6 +158,20 @@ def watch_once(cfg, path, github, engines, metrics, rules):
     metrics.set_gauge("iris_watch_last_success_timestamp_seconds", time.time())
 
 
+def start_webhook(sup, cfg):
+    """Let GitHub wake the watcher. A delivery only says when to look: the sweep reads the facts from GitHub."""
+    watched = {repo.lower() for repo in cfg.watched_repos}
+
+    def on_action(action):
+        mentioned = f"@{cfg.slug}".lower() in action.get("body", "").lower()
+        if action["repo"].lower() in watched and (mentioned or action["kind"] != "pr_comment"):
+            sup.metrics.inc("iris_webhook_wakes_total")
+            sup.wake("watcher")
+
+    secret = secrets.get_secret(f"{cfg.prefix}_WEBHOOK_SECRET", required=True)
+    return start_webhook_server(secret=secret, on_action=on_action, host=cfg.webhook_host, port=cfg.webhook_port)
+
+
 def configure_tasks(sup, cfg, path, adapter, rules):
     validate_runtime(cfg)
     if cfg.scheduler_transport == "slack":
@@ -172,3 +189,5 @@ def configure_tasks(sup, cfg, path, adapter, rules):
                 metered = MeteredAdapter(adapter, path, sup.metrics, cfg.budget.day_usd)
                 engines["llm"] = LLMEngine(metered, max_steps=cfg.llm.max_tool_steps)
         sup.add_periodic("watcher", 120, lambda: watch_once(cfg, path, github, engines, sup.metrics, rules))
+        if cfg.webhook:
+            start_webhook(sup, cfg)
