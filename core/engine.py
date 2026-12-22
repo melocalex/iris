@@ -65,6 +65,9 @@ DEFAULT_EXTERNAL_TOOLS = frozenset({
     "list_prs",
     "get_pr_commits",
     "get_checks",
+    "get_file",
+    "list_dir",
+    "search_code",
     "web_fetch",
     "web_search",
 })
@@ -255,9 +258,13 @@ def run_turn(
     prefix: str = "IRIS",
     external_tools: frozenset[str] = DEFAULT_EXTERNAL_TOOLS,
     on_step_limit: Callable[[TurnState], str] | None = None,
+    final_instruction: str = "",
     brake_caps: brake.BrakeCaps = brake.BrakeCaps(),
 ) -> str:
-    """Execute a bounded tool-calling turn with native wire formats, Shield gating, and spend accounting."""
+    """Execute a bounded tool-calling turn with native wire formats, Shield gating, and spend accounting.
+
+    With `final_instruction`, the last step sends that text and no tools, so the turn ends with an answer.
+    """
     full_system = f"{system_prompt}\n\n{shield.fence_rule(turn.nonce)}"
     messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
     tool_defs = [
@@ -272,11 +279,14 @@ def run_turn(
     ]
 
     final_text = ""
-    for _ in range(max_steps):
+    for step in range(max_steps):
         if turn.input_tokens + turn.output_tokens >= turn_token_cap:
             final_text = "Turn token cap reached before completing the request."
             break
-        resp = adapter.call(full_system, messages, tool_defs, max_tokens=max_tokens)
+        last_step = bool(final_instruction) and step == max_steps - 1
+        if last_step:
+            messages.append({"role": "user", "content": final_instruction})
+        resp = adapter.call(full_system, messages, [] if last_step else tool_defs, max_tokens=max_tokens)
         turn.input_tokens += resp.input_tokens
         turn.cache_write_tokens += resp.cache_write_tokens
         turn.cache_read_tokens += resp.cache_read_tokens
@@ -290,7 +300,7 @@ def run_turn(
             prefix=prefix,
         )
 
-        if not resp.tool_calls:
+        if last_step or not resp.tool_calls:
             final_text = shield.sanitize_output(resp.text)
             break
 

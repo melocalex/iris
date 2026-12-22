@@ -19,6 +19,7 @@ from core import secrets
 from core.review_config import ReviewLayersConfig
 
 from ..review_engines import ReviewContext, ReviewEngine
+from . import followup
 
 LAYER_ORDER = ("ocr", "llm", "deep")
 _LIST_KEYS = ("before_merge", "capabilities", "unmapped", "prior_findings")
@@ -91,6 +92,8 @@ def run_layers(
                         findings = result.get("findings")
                         if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
                             raise ValueError(f"Invalid findings in batch {index}")
+                        priors = followup.batch_answers(result.get("prior_findings"), batch.prior_ids)
+                        result = {**result, "prior_findings": priors}
                         outputs.append((layer, engine, result))
                 else:
                     outputs.append((layer, engine, engine.review(ctx)))

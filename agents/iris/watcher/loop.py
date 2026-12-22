@@ -10,9 +10,10 @@ from typing import Any, Callable
 from core import db, shield
 from core.memory import Memory
 
+from . import conversation
 from .discovery import detect_post_merge_prs, should_review_pr
 from .. import status
-from .review_runner import execute_pr_review, finish_review
+from .review_runner import execute_pr_review, finish_review, review_key
 
 
 def run_watch_sweep(
@@ -28,6 +29,7 @@ def run_watch_sweep(
     max_workers: int = 3,
     review_drafts: bool = False,
     review_post_merge: bool = True,
+    collect_comments: Callable[[str, list[dict[str, Any]], conversation.LastReviews], Any] | None = None,
     **runner_kwargs: Any,
 ) -> list[dict[str, Any]]:
     """Run one parallel watcher cycle across `repos`, isolating SQLite connections per worker thread."""
@@ -35,8 +37,10 @@ def run_watch_sweep(
     try:
         retries = {}
         reviewed_pairs: dict[str, set[tuple[int, str]]] = {}
-        for kind, raw in conn.execute(
-            "SELECT kind, payload FROM events WHERE kind IN ('pr_reviewed','review_retry')"
+        last_reviews: dict[str, conversation.LastReviews] = {}
+        served: dict[tuple[str, int, str], int] = {}  # review requests that a finished review has answered
+        for kind, ts, raw in conn.execute(
+            "SELECT kind, ts, payload FROM events WHERE kind IN ('pr_reviewed','review_retry') ORDER BY rowid"
         ):
             d = json.loads(raw)
             if d.get("repo") and d.get("pr_number") and d.get("head_sha"):
@@ -44,30 +48,48 @@ def run_watch_sweep(
                     key = (d["repo"], int(d["pr_number"]), d["head_sha"])
                     retries[key] = retries.get(key, 0) + 1
                     continue
-                reviewed_pairs.setdefault(d["repo"], set()).add((int(d["pr_number"]), d["head_sha"]))
+                pair = (int(d["pr_number"]), d["head_sha"])
+                reviewed_pairs.setdefault(d["repo"], set()).add(pair)
+                # A clean review leaves nothing to discuss, and its approval request must stay the last word.
+                open_reviews = last_reviews.setdefault(d["repo"], {})
+                open_reviews.pop(pair, None)
+                if d.get("verdict") != "clean":
+                    open_reviews[pair] = ts
+                served[(d["repo"], *pair)] = int(d.get("round") or 0)
     finally:
         conn.close()
 
-    jobs: list[tuple[str, dict[str, Any], bool]] = []
+    jobs: list[tuple[str, dict[str, Any], bool, list[dict[str, Any]]]] = []
     for repo in repos:
-        for pr in list_open_prs(repo):
-            if (int(pr["number"]), (pr.get("head") or {}).get("sha")) in reviewed_pairs.get(repo, set()):
+        open_prs = list_open_prs(repo)
+        requests: dict[tuple[int, str], list[dict[str, Any]]] = {}
+        if collect_comments is not None:
+            collect_comments(repo, open_prs, last_reviews.get(repo, {}))
+            conn = db.connect(db_path)
+            try:
+                requests = conversation.load_requests(conn, repo)
+            finally:
+                conn.close()
+        for pr in open_prs:
+            pair = (int(pr["number"]), str((pr.get("head") or {}).get("sha") or ""))
+            asked = requests.get(pair, [])
+            if pair in reviewed_pairs.get(repo, set()) and len(asked) <= served[(repo, *pair)]:
                 continue
             ok, _ = should_review_pr(
                 pr,
                 review_drafts=review_drafts,
             )
             if ok:
-                jobs.append((repo, pr, False))
+                jobs.append((repo, pr, False, asked))
         if review_post_merge and list_merged_prs is not None:
             for mpr in detect_post_merge_prs(list_merged_prs(repo), reviewed_pairs.get(repo, set())):
-                jobs.append((repo, mpr, True))
+                jobs.append((repo, mpr, True, []))
 
     if not jobs:
         return []
 
-    def _worker(job: tuple[str, dict[str, Any], bool]) -> dict[str, Any] | None:
-        repo, pr, is_post_merge = job
+    def _worker(job: tuple[str, dict[str, Any], bool, list[dict[str, Any]]]) -> dict[str, Any] | None:
+        repo, pr, is_post_merge, asked = job
         num = int(pr["number"])
         head_sha = str((pr.get("head") or {}).get("sha") or "")
         wconn = db.connect(db_path)
@@ -77,7 +99,7 @@ def run_watch_sweep(
                 return None  # Rediscover after CI completes, without spending model tokens.
             ready = wconn.execute(
                 "SELECT payload FROM events WHERE kind='review_ready' AND dedup_key=?",
-                (f"ready:{repo}#{num}:{head_sha}",),
+                (review_key("ready", repo, num, head_sha, len(asked)),),
             ).fetchone()
             if ready and is_post_merge:
                 # Already published before the merge. Do not post another comment or request approval.
@@ -123,6 +145,8 @@ def run_watch_sweep(
                 checks=checks,
                 reviewer_prompt=reviewer_prompt,
                 is_post_merge=is_post_merge,
+                review_round=len(asked),
+                replies=[r for a in asked[served.get((repo, num, head_sha), 0):] for r in a["replies"]],
                 **runner_kwargs,
             )
         finally:

@@ -39,6 +39,14 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], *, la
         raise ProviderUnavailableError(f"{label} unreachable: {secrets.redact(str(exc))[:200]}") from exc
 
 
+def _with_cache_breakpoint(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark the last block, so the next step of a tool loop reads this prefix from the prompt cache."""
+    content = messages[-1]["content"]
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+    blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+    return [*messages[:-1], {**messages[-1], "content": blocks}]
+
+
 class AnthropicAdapter:
     """Direct Anthropic Messages API adapter using stdlib HTTP (zero mandatory SDK dependency)."""
 
@@ -65,6 +73,7 @@ class AnthropicAdapter:
             "messages": messages,
         }
         if tools:
+            payload["messages"] = _with_cache_breakpoint(messages)
             payload["tools"] = [
                 {
                     "name": t["name"],
