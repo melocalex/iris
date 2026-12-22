@@ -64,7 +64,9 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("Provide --source-repo and --head with a full commit SHA")
             def loader(path):
                 return read_object_file(args.source_repo,path,args.head)
-        result = analyze_pr(args.preflight.read_text(encoding="utf-8"),repo=args.repo,
+        # `read_text` turns a lone CR into a new line. That line has no diff prefix, so Stage 0 would skip it.
+        diff = args.preflight.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        result = analyze_pr(diff,repo=args.repo,
                             load_source=loader,custom_rules_path=rules,diff_limit=cfg.diff_limit,
                             linters=cfg.linters)
         print(json.dumps(result, indent=2, ensure_ascii=False))

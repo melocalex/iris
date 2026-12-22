@@ -58,7 +58,7 @@ def strip_js_comments(source: str) -> str:
             i += 1
             continue
         if ch == "/" and nxt == "/":
-            while i < n and source[i] != "\n":
+            while i < n and source[i] not in "\n\r\u2028\u2029":  # The four ECMAScript line terminators.
                 i += 1
             continue
         if ch == "/" and nxt == "*":

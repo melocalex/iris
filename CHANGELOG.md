@@ -8,6 +8,7 @@
 - **Comments** (`review.pr_comments`, off by default): `@iris review` and replies to findings start another review of the same commit, at most two for each commit. `@iris release <sha>: <reason>` now works. The guide described it, but no code called it.
 - The last step of a review tool loop forbids tool calls, so the review ends with an answer. It still lists the tools, because OpenRouter needs them in every request. A custom provider must accept `allow_tools`. The Anthropic adapter marks tool loops for the prompt cache.
 - SQLite schema version 3 adds `review_findings.evidence`. Iris makes a backup before the upgrade. **Breaking:** an older version of Iris refuses the upgraded database.
+- **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
 ### External linters ([guide](docs/linters.md))
 - `review.linters` (off by default) runs `shellcheck`, `actionlint`, `biome`, `gitleaks` or any tool that prints SARIF on the changed files. Results are Stage 0 alerts on added lines. A linter that does not finish is a coverage gap. Linter settings in the PR have no effect.
@@ -29,6 +30,10 @@
 - Comments: a long comment with many spaces no longer blocks the watcher while it reads the release command.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
+- Python Stage 0 fallback scanner: it now reports every matching line, not only the first line per rule. An unchanged `verify=False` line no longer hides an added one.
+- Python Stage 0: source that makes `ast.parse` or `tokenize` raise `RecursionError`, `MemoryError`, `ValueError` or `SystemError` no longer stops `analyze_pr`. It becomes a coverage gap, and the fallback scanner still runs.
+- Python Stage 0 line numbers: a lone CR, a form feed or a Unicode line separator no longer moves a finding to another diff line. Before, `python_changes` could drop an added blocker, with no coverage gap for a lone CR. `--preflight` now keeps a lone CR in the diff file.
+- Python Stage 0 fallback scanner: the log rule now takes linear time on one long line. The rule finds the same lines as before.
 - Python Stage 0 analyzer (`agents/iris/analyzers/python_analyzer.py` and `incremental.py`): partial/indented diff hunks no longer fail open with `[]`. Parses via direct AST, `textwrap.dedent`, `if True:` wrapper, and normalized wrapper while keeping `tree=` and `end_line`; unparseable chunks always record `coverage_gaps` and run a comment/string/docstring-aware fallback scanner (`tokenize` + stateful fallback, bounded `while True:` excluded and downgraded to `fix`). Added evals `py-unparseable-hunk-verify-false` and `clean-py-docstring-and-bounded-while`.
 - Stage 0 alerts are now merged into the review findings in code, so the model can no longer turn a deterministic blocker into `clean`.
 - A diff truncated by the prioritizer now forces `coverage: partial` (never `clean`); `analyze_pr` returns `diff_truncated`.
@@ -49,6 +54,10 @@
 - Webhook actions run on a bounded worker pool (503 when the backlog is full), and a delivery whose action failed can be redelivered.
 - Model findings that collide on (category, path, line) keep the more severe one.
 - MCP `validate_review`: with `diff`, touched files come only from the diff; Stage 0 also runs server-side when only `body` or `checks` are passed.
+- Stage 0 for SQL, JS/TS, Java, Kotlin, Prisma and custom rules: a lone CR in a diff line now ends the line. JS/TS lines also end at U+2028 and U+2029. Before, a comment could hide the code after it, with no coverage gap. SQL and custom rules read a lone CR both ways, because SQLite does not end a comment there. Semantic analysis of a Java or Kotlin file with a lone CR is now a coverage gap.
+- Stage 0 for Java now translates ASCII Unicode escapes before it reads comments, as the compiler does. Before, an escaped line end in a comment hid the code after it. An escaped line end is a coverage gap for semantic analysis.
+- Stage 0 for Java and Kotlin: the character literal `'"'` no longer starts a string. Before, it hid the code up to the next quote.
+- A diff with CRLF in its headers now gives the same Stage 0 alerts as an LF diff. Before, each path kept the CR, and most file checks did not run.
 
 ### Providers, review layers, multi-database
 - **LLM providers:** registry with built-in `anthropic`, `openai`, `openrouter`, `gemini` (OpenAI-compatible endpoint), `ollama` (local, no key) and `fake`; ordered fallback chain (`llm.providers`) with per-provider on/off, model and base URL, `IRIS_LLM_PROVIDERS` / `IRIS_LLM_DISABLED` / `IRIS_LLM_ENABLED`. Fallback only on credit/availability errors and never switches wire format mid tool loop. Prod refuses `fake` anywhere in the chain.
