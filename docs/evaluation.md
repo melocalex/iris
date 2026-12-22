@@ -56,7 +56,29 @@ The runner compares each case's highest alert severity and expected message frag
 `evals.review_quality` measures the native `llm` layer with `review.repo_context` off and on. It calls a real
 provider and costs money. CI does not run it, and `evals.runner` does not use it.
 
-**Status: quality is not measured.** No paid provider ran this measurement yet. Do not read the case list as a result.
+### Results
+
+One model ran this measurement: `claude-sonnet-5-6` of Anthropic, on 2026-12-22. It has 20 cases, five runs of each
+setting and 200 counted reviews. The total cost was $4.62.
+
+| Measure | `repo_context` off | `repo_context` on |
+| --- | ---: | ---: |
+| Hidden defects found | 0/40 (0-0) | 40/40 (8-8) |
+| Hidden defects found as a blocker | 0/40 (0-0) | 32/40 (6-7) |
+| Visible defects found | 15/15 (3-3) | 15/15 (3-3) |
+| Visible defects found as a blocker | 10/15 (2-2) | 10/15 (2-2) |
+| Clean cases with a false blocker | 4/45 (0-1) | 0/45 (0-0) |
+| Clean cases with a finding | 34/45 (6-8) | 9/45 (1-3) |
+| Clean cases with the verdict `inconclusive` | 41/45 (8-9) | 45/45 (9-9) |
+| Cost in USD, median (range) | 0.0209 (0.0124-0.0302) | 0.0244 (0.0169-0.0423) |
+| Seconds, median (range) | 11 (6-18) | 11 (6-23) |
+
+- **Off cannot find a hidden defect.** The proof is outside the diff, so 0 of 40 is the expected result.
+- **No review had complete coverage.** The model claims `complete` but also writes `coverage_notes`. Iris reads any note
+  as a gap, so no clean case got the verdict `clean`. With `review.post_status`, the status of a good PR stays `pending`.
+- **Some defects do not block.** With `repo_context` on, `deleted-guard` was advice in five of five runs, and
+  `missing-user` in three of five. `lost-last-page` was advice in both settings.
+- All four false blockers are about one case, `shipping-zone-safe`.
 
 ### Labelled cases
 
@@ -109,7 +131,8 @@ python -m evals.review_quality --provider <name> --model <model> \
 | Provider | Model | Date | Result |
 | --- | --- | --- | --- |
 | Ollama | `llama3.2` (local) | 2026-12-22 | Passed. Two reviews used the tools. Each one gave valid JSON after the last step without tools. |
-| Anthropic, OpenAI, OpenRouter, Gemini | none | none | Not checked. No key was configured. |
+| Anthropic | `claude-sonnet-5-6` | 2026-12-22 | Passed. One review used the tools and gave a valid answer after the last step without tools. |
+| OpenAI, OpenRouter, Gemini | none | none | Not checked. No key was configured. |
 
 This table shows that the messages work. It says nothing about review quality.
 
