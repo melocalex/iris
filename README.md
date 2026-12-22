@@ -259,7 +259,7 @@ python -m pytest
 python -m evals.runner
 ```
 
-The [33 synthetic cases](docs/evaluation.md#synthetic-eval-matrix) cover 17 expected blockers, five advisory cases and eleven clean controls. The [outage tests](tests/test_outage_lab.py) use local HTTP servers and temporary databases. No provider credentials are required.
+The [35 synthetic cases](docs/evaluation.md#synthetic-eval-matrix) cover 18 expected blockers, five advisory cases and twelve clean controls. The [outage tests](tests/test_outage_lab.py) use local HTTP servers and temporary databases. No provider credentials are required.
 
 In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-source-reviewer), a stub reviewer received every changed hunk for 114 PRs. Six remained partial. This measures how much code reached the reviewer. Measuring defect recall requires independently labeled changes.
 

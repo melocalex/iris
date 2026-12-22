@@ -4,7 +4,8 @@ import ast
 import textwrap
 
 from core.review.diff import Patch
-from .python_analyzer import PARSE_ERRORS, analyze_python_source
+from .python_analyzer import analyze_python_source
+from .python_lines import PARSE_ERRORS, hidden_code, scan_lines
 
 
 def python_changes(path: str, patch: Patch, added: str, source: str | None, gaps: list):
@@ -40,18 +41,19 @@ def python_changes(path: str, patch: Patch, added: str, source: str | None, gaps
         try:
             tree = ast.parse(chunk)
         except PARSE_ERRORS:
+            tree = None
             gaps.append(f"{path}: Python parse incomplete near line {numbers[0]}")
-            # Run dedent/wrap + comment/string-aware fallback scanner instead of skipping the chunk silently.
-            for item in analyze_python_source(path, chunk):
-                if item.pop("coverage_gap", False):
-                    continue
-                line = numbers[item["line"] - 1]
-                end = numbers[item.pop("end_line", item["line"]) - 1]
-                changes = [n for n in patch.added if line <= n <= end]
-                if changes or any(line < n <= end for n in patch.removed_at):
-                    results.append({**item, "line": line, "file_line": min(changes, default=line)})
-            continue
-        for item in analyze_python_source(path, chunk, tree=tree):
+        # Without a tree: dedent/wrap + comment/string-aware fallback scanner instead of skipping the chunk silently.
+        items = analyze_python_source(path, chunk, tree=tree)
+        # A piece can start inside a docstring. A whole file and a piece from line 1 cannot.
+        for lines, hidden in hidden_code(chunk) if numbers[0] > 1 else ():
+            found = [item for item in scan_lines(path, lines) if item["line"] in hidden]
+            items += [item for item in found if hidden[item["line"]]]
+            if tree is not None and (found or any(hidden.values())):
+                gaps.append(f"{path}: Python string unclear near line {numbers[0]}")
+        for item in items:
+            if item.pop("coverage_gap", False):
+                continue
             line = numbers[item["line"] - 1]
             end = numbers[item.pop("end_line", item["line"]) - 1]
             changes = [n for n in patch.added if line <= n <= end]
