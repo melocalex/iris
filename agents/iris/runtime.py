@@ -171,7 +171,10 @@ def start_webhook(sup, cfg):
             sup.wake("watcher")
 
     secret = secrets.get_secret(f"{cfg.prefix}_WEBHOOK_SECRET", required=True)
-    return start_webhook_server(secret=secret, on_action=on_action, host=cfg.webhook_host, port=cfg.webhook_port)
+    server, _ = start_webhook_server(
+        secret=secret, on_action=on_action, host=cfg.webhook_host, port=cfg.webhook_port
+    )
+    sup.servers.append(server)
 
 
 def configure_tasks(sup, cfg, path, adapter, rules):

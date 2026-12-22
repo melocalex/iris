@@ -262,6 +262,13 @@ def test_commit_writer_cannot_release(lab, opener, commits):
     assert lab.sweep()[1] == "success"
 
 
+def test_personal_data_in_a_release_reason_is_masked(lab):
+    lab.github.comment(f"@iris release {SHA[:7]}: ask me@example.org", "lead")
+    lab.sweep()
+    (event,) = lab.events("review_released")
+    assert "ask" in str(event) and "me@example.org" not in str(event)
+
+
 def test_release_needs_status_publication(lab):
     lab.cfg.post_status = False
     assert release(lab)[1] == "failure" and not lab.events("review_released")

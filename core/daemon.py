@@ -5,7 +5,7 @@ import logging
 import signal
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from . import health
 
@@ -36,6 +36,7 @@ class Supervisor:
         self._threads: list[threading.Thread] = []
         self._wakes: dict[str, threading.Event] = {}
         self._server = None
+        self.servers: list[Any] = []  # other HTTP servers to close at the end
         self._ok: dict[str, bool] = {}
 
     def add_periodic(self, name: str, interval_s: float, fn: Callable[[], None]) -> None:
@@ -91,6 +92,10 @@ class Supervisor:
 
     def stop(self) -> None:
         self.stop_event.set()
+        for server in self.servers:  # first: a delivery accepted from here on would be lost
+            server.shutdown()
+            server.server_close()
+        self.servers.clear()
         for wake in self._wakes.values():
             wake.set()
         for t in self._threads:

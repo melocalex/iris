@@ -21,8 +21,8 @@ def apply_feedback(conn, repo, review, diff, pr_number=None):
     Everywhere else the claim and the lines around it must be equal too.
     """
     patches = parse_patches(diff)
-    visible, fingerprints = [], {}
-    for finding in review.findings:
+    fingerprints, wanted = {}, []
+    for index, finding in enumerate(review.findings):
         patch = patches.get(finding.path)
         if (
             finding.model_advisory
@@ -37,19 +37,23 @@ def apply_feedback(conn, repo, review, diff, pr_number=None):
             fingerprints[id(finding)] = digest
             text = patch.lines[finding.line].strip()
             unique = finding.evidence.strip() == text and [patch.lines[n].strip() for n in patch.added].count(text) == 1
-            if conn.execute(
-                "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
-                "WHERE f.digest=? AND r.repo=? AND r.status='false_positive' AND f.expires_at > datetime('now') LIMIT 1",
-                (digest, repo),
-            ).fetchone() or unique and conn.execute(
-                "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
-                "WHERE r.repo=? AND r.pr_number=? AND r.path=? AND r.category=? AND r.evidence=? AND r.severity IN (?, 'fix') "
-                "AND r.status='false_positive' AND f.expires_at > datetime('now') LIMIT 1",
-                (repo, pr_number, finding.path, finding.category, finding.evidence, finding.severity),
-            ).fetchone():
-                continue
-        visible.append(finding)
-    return visible, fingerprints
+            wanted.append(
+                [index, digest, unique, finding.path, finding.category, finding.evidence, finding.severity]
+            )
+    dismissed = (
+        "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
+        "WHERE r.repo=:repo AND r.status='false_positive' AND f.expires_at > datetime('now') "
+    )
+    rows = conn.execute(
+        "SELECT json_extract(p.value,'$[0]') FROM json_each(:wanted) AS p WHERE "
+        f"EXISTS ({dismissed} AND f.digest=json_extract(p.value,'$[1]')) OR json_extract(p.value,'$[2]') AND "
+        f"EXISTS ({dismissed} AND r.pr_number=:pr AND r.path=json_extract(p.value,'$[3]') "
+        "AND r.category=json_extract(p.value,'$[4]') AND r.evidence=json_extract(p.value,'$[5]') "
+        "AND r.severity IN (json_extract(p.value,'$[6]'), 'fix'))",
+        {"wanted": json.dumps(wanted), "repo": repo, "pr": pr_number},
+    )
+    hidden = {row[0] for row in rows}
+    return [f for index, f in enumerate(review.findings) if index not in hidden], fingerprints
 
 
 def find_at(conn, repo, places):
