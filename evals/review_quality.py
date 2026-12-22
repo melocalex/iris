@@ -27,6 +27,7 @@ from core.config import AgentConfig
 from core.llm_adapters import CreditExhaustedError, ModelAdapter, ProviderUnavailableError, build_adapter
 from core.memory import Memory
 from core.review.diff import parse_patches
+from core.review.schema import as_list
 
 from .review_quality_cases import QUALITY_CASES, QualityCase
 
@@ -194,10 +195,10 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
         ).fetchall()
         anchors = anchor_lines(case, diff)
 
-    raw_findings = (engine.raw or {}).get("findings")
+    raw_findings = as_list((engine.raw or {}).get("findings"))
     details = {
         str(f.get("claim") or "").strip()[:500]: " ".join(str(f.get(k) or "") for k in ("mechanism", "scenario", "fix"))
-        for f in (raw_findings if isinstance(raw_findings, list) else [])
+        for f in raw_findings
         if isinstance(f, dict)
     }
     findings = [
