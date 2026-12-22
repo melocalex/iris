@@ -122,9 +122,10 @@ def test_tools_go_only_to_the_on_arm_and_never_to_the_last_step(arm, tools):
     sent = []
 
     class Curious(FakeAdapter):
-        def call(self, system_prompt, messages, tools, *, max_tokens):
-            sent.append(bool(tools))
-            return ModelResponse(text="", tool_calls=[{"id": "t", "name": "list_dir", "arguments": {}}]) if tools else answer()
+        def call(self, system_prompt, messages, tools, *, max_tokens, allow_tools=True):
+            sent.append(bool(tools) and allow_tools)
+            calls = [{"id": "t", "name": "list_dir", "arguments": {}}]
+            return ModelResponse(text="", tool_calls=calls) if sent[-1] else answer()
 
     record = quality.run_case(CASES["shipping-zone"], arm, quality.Meter(Curious(), PRICE, 1.0), max_steps=2)
     assert sent == tools and record["forced_answer"] == (arm == "on")
@@ -150,6 +151,32 @@ def test_a_crash_of_the_pipeline_is_a_failed_review(monkeypatch):
     monkeypatch.setattr(quality, "execute_pr_review", crash)
     record, _ = review(answer())
     assert record["failed"] and record["error"].startswith("TypeError") and not record["stopped"]
+
+
+@pytest.mark.parametrize("findings", [True, 1, "text", {"a": 1}])
+def test_a_malformed_findings_value_is_recorded_with_its_cost(findings):
+    text = json.dumps({"coverage": "complete", "findings": findings})
+    record, _ = review(ModelResponse(text=text, output_tokens=100))
+    assert not record["found"] and record["findings"] == [] and record["cost_usd"] > 0
+
+
+def test_only_the_on_arm_can_be_forced_to_answer():
+    assert not review(answer(finding()), max_steps=1)[0]["forced_answer"]
+    assert review(answer(finding()), arm="on", max_steps=1)[0]["forced_answer"]
+
+
+@pytest.mark.parametrize(
+    "option", [("--max-usd", "nan"), ("--max-usd", "inf"), ("--max-usd", "-1"), ("--max-steps", "0"), ("--runs", "0"),
+               ("--price", "1,2,nan,10"), ("--price", "1,2,0.1,inf"), ("--price", "1,2,0.1")],
+)
+def test_command_refuses_a_number_that_disables_a_limit(tmp_path, monkeypatch, option):
+    adapter = FakeAdapter([answer(finding())])
+    monkeypatch.setattr(quality, "build_adapter", lambda *_, **__: adapter)
+    values = {"--provider": "fake", "--model": "m", "--price": "1,2,0.1,10", "--max-usd": "1", "--runs": "1",
+              "--cases": "shipping-zone", "--out": str(tmp_path / "out.jsonl"), **dict([option])}
+    with pytest.raises(SystemExit):
+        quality.main([part for item in values.items() for part in item])
+    assert adapter.calls == 0
 
 
 def test_spend_limit_stops_before_the_call():

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -59,20 +60,22 @@ class Meter:
         # tokens, so their cost is an upper bound.
         return sum(n * p for n, p in zip((fresh, cache_write, cache_read, output), self.price)) / 1_000_000
 
-    def call(self, system_prompt, messages, tools, *, max_tokens):
+    def call(self, system_prompt, messages, tools, *, max_tokens, **options):
         # Two characters for each token is more tokens than real text has.
         tokens = (len(system_prompt) + len(json.dumps(messages)) + len(json.dumps(tools))) // 2
         worst = (tokens * max(self.price[:3]) + max_tokens * self.price[3]) / 1_000_000
         if self.spent + worst > self.max_usd:
             raise SpendLimit
         try:
-            response = self.adapter.call(system_prompt, messages, tools, max_tokens=max_tokens)
+            response = self.adapter.call(system_prompt, messages, tools, max_tokens=max_tokens, **options)
         except (CreditExhaustedError, ProviderUnavailableError) as exc:
             self.outage = secrets.redact(str(exc))[:300]
             raise
         used = (response.input_tokens, response.cache_write_tokens, response.cache_read_tokens, response.output_tokens)
         self.spent += self.cost(*used)
-        self.calls.append({"tools": bool(tools), "tool_calls": len(response.tool_calls), "usage": used})
+        # An engine can keep the tool list and forbid its use (`allow_tools=False`).
+        may_use_tools = bool(tools) and options.get("allow_tools", True)
+        self.calls.append({"tools": may_use_tools, "tool_calls": len(response.tool_calls), "usage": used})
         return response
 
 
@@ -191,9 +194,10 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
         ).fetchall()
         anchors = anchor_lines(case, diff)
 
+    raw_findings = (engine.raw or {}).get("findings")
     details = {
         str(f.get("claim") or "").strip()[:500]: " ".join(str(f.get(k) or "") for k in ("mechanism", "scenario", "fix"))
-        for f in (engine.raw or {}).get("findings") or []
+        for f in (raw_findings if isinstance(raw_findings, list) else [])
         if isinstance(f, dict)
     }
     findings = [
@@ -212,7 +216,7 @@ def run_case(case: QualityCase, arm: str, meter: Meter, *, max_steps: int) -> di
         "findings": findings,
         "steps": len(usage),
         "tool_calls": sum(c["tool_calls"] for c in meter.calls),
-        "forced_answer": len(usage) == max_steps and not meter.calls[-1]["tools"],
+        "forced_answer": arm == "on" and len(usage) == max_steps and not meter.calls[-1]["tools"],
         "input_tokens": sum(sum(u[:3]) for u in usage),
         "cache_read_tokens": sum(u[2] for u in usage),
         "output_tokens": sum(u[3] for u in usage),
@@ -306,8 +310,12 @@ def main(argv: list[str] | None = None) -> int:
     if None in (args.provider, args.model, args.price, args.max_usd):
         parser.error("--provider, --model, --price and --max-usd are required")
     price = tuple(float(p) for p in args.price.split(","))
-    if len(price) != 4 or min(price) < 0:
+    if len(price) != 4 or not all(math.isfinite(p) and p >= 0 for p in price):
         parser.error("--price needs four numbers")
+    if not math.isfinite(args.max_usd) or args.max_usd < 0:  # `nan` would switch the spend limit off
+        parser.error("--max-usd needs a number")
+    if args.runs < 1 or args.max_steps < 1:
+        parser.error("--runs and --max-steps must be 1 or more")
     cases = {c.id: c for c in QUALITY_CASES}
     wanted = args.cases.split(",") if args.cases else list(cases)
     if unknown := [name for name in wanted if name not in cases]:
