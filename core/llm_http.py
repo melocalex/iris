@@ -65,6 +65,7 @@ class AnthropicAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -73,7 +74,10 @@ class AnthropicAdapter:
             "messages": messages,
         }
         if tools:
-            payload["messages"] = _with_cache_breakpoint(messages)
+            if allow_tools:
+                payload["messages"] = _with_cache_breakpoint(messages)
+            else:
+                payload["tool_choice"] = {"type": "none"}  # This also misses the message cache, so mark nothing.
             payload["tools"] = [
                 {
                     "name": t["name"],
@@ -120,6 +124,7 @@ class OpenAICompatibleAdapter:
         label: str = "",
         token_param: str = "max_tokens",
         extra_payload: dict[str, Any] | None = None,
+        supports_tool_choice: bool = True,
     ) -> None:
         self.provider = provider
         self.model = model
@@ -128,6 +133,7 @@ class OpenAICompatibleAdapter:
         self.label = label or provider
         self.token_param = token_param
         self.extra_payload = dict(extra_payload or {})
+        self.supports_tool_choice = supports_tool_choice
 
     def call(
         self,
@@ -136,6 +142,7 @@ class OpenAICompatibleAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
         msgs = [{"role": "system", "content": system_prompt}, *messages]
         payload: dict[str, Any] = {
@@ -144,7 +151,10 @@ class OpenAICompatibleAdapter:
             "messages": msgs,
             **self.extra_payload,
         }
-        if tools:
+        # A server without `tool_choice` ignores it, so there the tools must go.
+        if tools and (allow_tools or self.supports_tool_choice):
+            if not allow_tools:
+                payload["tool_choice"] = "none"
             payload["tools"] = [
                 {
                     "type": "function",

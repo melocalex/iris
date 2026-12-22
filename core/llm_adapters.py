@@ -169,8 +169,9 @@ class FakeAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
-        _ = (system_prompt, tools, max_tokens)
+        _ = (system_prompt, tools, max_tokens, allow_tools)
         self.recorded_messages.append([dict(m) for m in messages])
         idx = min(self.calls, len(self._script) - 1)
         self.calls += 1
@@ -219,14 +220,16 @@ class FallbackAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
         wire = _history_wire(messages)
         candidates = [a for a in self.adapters if wire is None or wire_format(a.provider) == wire]
         errors: list[str] = []
         only_credit = True
+        options = {} if allow_tools else {"allow_tools": False}
         for adapter in candidates:
             try:
-                resp = adapter.call(system_prompt, messages, tools, max_tokens=max_tokens)
+                resp = adapter.call(system_prompt, messages, tools, max_tokens=max_tokens, **options)
             except (CreditExhaustedError, ProviderUnavailableError) as exc:
                 only_credit = only_credit and isinstance(exc, CreditExhaustedError)
                 errors.append(f"{adapter.provider}: {secrets.redact(str(exc))[:200]}")
@@ -304,6 +307,7 @@ register_provider(ProviderSpec(
         api_key=key,
         base_url=s.base_url or "http://127.0.0.1:11434/v1",
         label="Ollama",
+        supports_tool_choice=False,
     ),
 ))
 register_provider(ProviderSpec(

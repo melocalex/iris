@@ -73,6 +73,24 @@ def test_multiline_deletion():
     assert "timeout" in analyze_pr(diff)["alerts"][0]["message"]
 
 
+@pytest.mark.parametrize(
+    "before,found",
+    [
+        ("requests = load(conn)", False),
+        ("for requests in batches:\n        pass", False),
+        ("import requests", True),
+        ("import requests\n    requests = requests or None", True),
+        ("url = 1", True),  # a diff often does not show the import
+    ],
+)
+def test_timeout_rule_needs_the_http_library(before, found):
+    code = f"def f(conn, batches):\n    {before}\n    return requests.get(1, [])\n"
+    lines = code.splitlines()
+    diff = f"diff --git a/q.py b/q.py\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{x}\n" for x in lines)
+    messages = [a["message"] for a in analyze_pr(diff)["alerts"]]
+    assert any("without an explicit timeout" in m for m in messages) is found
+
+
 def test_svg_listener_only_attribute_added():
     diff = patch("Icon.tsx", " <svg\n+  onKeyDown={keyHandler}\n />")
     assert any("onKeyDown" in a["message"] for a in analyze_pr(diff)["alerts"])

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agents.iris import runtime
+from agents.iris.watcher import conversation
 from core import db
 from core.config import AgentConfig
 from core.health import MetricsRegistry
@@ -285,6 +286,18 @@ def test_comment_outage_does_not_stop_new_reviews(lab):
     with pytest.raises(RuntimeError, match="org/api comments"):
         lab.sweep()
     assert len(lab.prompts) == 2
+
+
+def test_stored_comments_are_read_in_bounded_queries(lab, monkeypatch):
+    """A busy repository must not make each sweep read its whole history."""
+    monkeypatch.setattr(conversation, "MAX_REQUESTS", 3)
+    with closing(db.connect(lab.path)) as conn:
+        for n in range(1, 6):
+            for repo in ("org/api", "org/other"):
+                data = {"repo": repo, "pr_number": n, "head_sha": SHA, "comment_ids": [n], "replies": []}
+                Memory(conn).event("review_request", data, source_type="t", dedup_key=f"{repo}{n}")
+        found = conversation.load_requests(conn, "org/api")
+        assert list(found) == [(3, SHA), (4, SHA), (5, SHA)] and all(r[0]["repo"] == "org/api" for r in found.values())
 
 
 def test_configuration():

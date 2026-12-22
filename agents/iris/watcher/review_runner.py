@@ -247,7 +247,10 @@ def execute_pr_review(
                 # neither is one that cites `path:line`: that text cannot show when the code changes.
                 "evidence": (
                     f.evidence
-                    if id(f) in shown and not f.deterministic and f.evidence != f"{f.path}:{f.line}"
+                    if f.evidence
+                    and id(f) in shown
+                    and not f.deterministic
+                    and f.evidence != f"{f.path}:{f.line}"
                     else None
                 ),
             }

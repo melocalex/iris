@@ -207,6 +207,14 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
     return findings
 
 
+def _local_names(tree: ast.Module) -> set[str]:
+    """Names that this code assigns or takes as a parameter, and does not import."""
+    bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    bound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+    imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    return bound - {(a.asname or a.name).split(".")[0] for n in imports for a in n.names}
+
+
 def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = None) -> list[dict[str, object]]:
     """Parse Python with stdlib `ast` (with hunk dedent/wrap + string-aware regex fallback)."""
     if tree is not None:
@@ -220,6 +228,7 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
         tree, parsed_src, line_offset = parsed
 
     findings: list[dict[str, object]] = []
+    local_names = _local_names(tree)
     for node in ast.walk(tree):
         lineno = max(1, getattr(node, "lineno", 1) - line_offset)
         raw_end = getattr(node, "end_lineno", None)
@@ -261,7 +270,11 @@ def analyze_python_source(path: str, source: str, *, tree: ast.Module | None = N
 
             if isinstance(fn, ast.Attribute) and fn.attr in _HTTP_FUNCS:
                 owner = fn.value.id if isinstance(fn.value, ast.Name) else ""
-                if owner in ("requests", "httpx", "urllib", "request") and "timeout" not in kw_map:
+                if (
+                    owner in ("requests", "httpx", "urllib", "request")
+                    and owner not in local_names
+                    and "timeout" not in kw_map
+                ):
                     findings.append({
                         "severity": "fix",
                         "category": "scale",

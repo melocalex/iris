@@ -29,7 +29,7 @@ With `review.repo_context`, the native `llm` layer gets three read-only tools: `
 - **Hidden files.** The tools refuse secret paths and symbolic links. They remove known secret formats from results.
 - **Exact search.** The search finds a fixed text in all text files. Git attributes of the PR cannot hide a file.
 - **Limits.** One call returns at most 400 lines or 50 matches. One review reads at most 160,000 characters.
-- **Steps.** `llm.max_tool_steps` limits the model calls for each review (default 8). The last call has no tools.
+- **Steps.** `llm.max_tool_steps` limits the model calls for each review (default 8). The last call must answer without a tool.
 - **Failure.** If the fetch fails after the model asks for a file, coverage is `partial`.
 
 Each step is one metered call against `budget.day_usd`. A review with 8 steps costs more than a review with one.

@@ -216,7 +216,7 @@ class Memory:
         """Open model findings of one PR, blockers first. Stage 0 finds its own again on every commit."""
         rows = self.conn.execute(
             "SELECT id, finding_key, severity, category, path, line, claim, evidence FROM review_findings "
-            "WHERE repo = ? AND pr_number = ? AND status = 'open' AND evidence IS NOT NULL "
+            "WHERE repo = ? AND pr_number = ? AND status = 'open' AND evidence <> '' "
             "ORDER BY severity = 'blocker' DESC, id DESC LIMIT ?",
             (repo, pr_number, limit),
         ).fetchall()
