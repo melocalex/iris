@@ -12,6 +12,9 @@ import re
 import textwrap
 import tokenize
 
+# Everything `ast.parse` raises on hostile source. Deep nesting raises RecursionError or MemoryError.
+PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
+
 _PII_NAME_RE = re.compile(
     r"\b(?:password|passwd|secret|api_key|token|pan|card_number|cvv|ssn|cpf|cnpj|pin_block|authorization)\b",
     re.I,
@@ -102,7 +105,7 @@ def _code_only_lines(source: str) -> list[str]:
                 for c in range(c_start, min(c_end, len(masked[r]))):
                     masked[r][c] = " "
         return ["".join(row) for row in masked]
-    except (tokenize.TokenError, IndentationError):
+    except Exception:  # The error type depends on the Python version: a NUL byte raises SystemError on 3.12.
         return _mask_strings_and_comments_stateful(source)
 
 
@@ -110,19 +113,19 @@ def _parse_python_snippet(path: str, source: str) -> tuple[ast.Module, str, int]
     """Return `(tree, parsed_source, line_offset)` for full files or indented diff hunks."""
     try:
         return ast.parse(source, filename=path), source, 0
-    except SyntaxError:
+    except PARSE_ERRORS:
         pass
 
     dedented = textwrap.dedent(source)
     try:
         return ast.parse(dedented, filename=path), dedented, 0
-    except SyntaxError:
+    except PARSE_ERRORS:
         pass
 
     wrapped = "if True:\n" + textwrap.indent(dedented, "    ")
     try:
         return ast.parse(wrapped, filename=path), wrapped, 1
-    except SyntaxError:
+    except PARSE_ERRORS:
         pass
 
     # Mixed-indentation hunks concatenated together: normalize each non-empty line to 4 spaces inside `if True:`.
@@ -132,7 +135,7 @@ def _parse_python_snippet(path: str, source: str) -> tuple[ast.Module, str, int]
     )
     try:
         return ast.parse(normalized, filename=path), normalized, 1
-    except SyntaxError:
+    except PARSE_ERRORS:
         return None
 
 
@@ -150,12 +153,11 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
             "message": "Partial Python fragment could not be parsed by AST; security checks fell back to line scanning.",
         }
     ]
-    seen: set[str] = set()
+    # Report every match: `incremental.py` drops the lines that the PR did not change.
     for lineno, code in enumerate(code_lines, start=1):
         if not code.strip():
             continue
-        if "verify" not in seen and _FALLBACK_VERIFY_FALSE_RE.search(code):
-            seen.add("verify")
+        if _FALLBACK_VERIFY_FALSE_RE.search(code):
             findings.append({
                 "severity": "blocker",
                 "category": "security",
@@ -164,8 +166,7 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
                 "end_line": lineno,
                 "message": "TLS certificate verification disabled (`verify=False`).",
             })
-        if "shell" not in seen and _FALLBACK_SHELL_TRUE_RE.search(code):
-            seen.add("shell")
+        if _FALLBACK_SHELL_TRUE_RE.search(code):
             findings.append({
                 "severity": "fix",
                 "category": "security",
@@ -174,8 +175,7 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
                 "end_line": lineno,
                 "message": "`shell=True` increases command-injection surface; pass an argument list instead.",
             })
-        if "eval" not in seen and _FALLBACK_EVAL_EXEC_RE.search(code):
-            seen.add("eval")
+        if _FALLBACK_EVAL_EXEC_RE.search(code):
             findings.append({
                 "severity": "blocker",
                 "category": "security",
@@ -184,8 +184,7 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
                 "end_line": lineno,
                 "message": "Dynamic code execution via `eval()`/`exec()`.",
             })
-        if "while" not in seen and _FALLBACK_WHILE_TRUE_RE.search(code) and not has_loop_exit:
-            seen.add("while")
+        if _FALLBACK_WHILE_TRUE_RE.search(code) and not has_loop_exit:
             findings.append({
                 "severity": "fix",
                 "category": "scale",
@@ -194,8 +193,7 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
                 "end_line": lineno,
                 "message": "Possible unbounded `while True:` loop (AST parse fell back to line scan; verify exit/backoff).",
             })
-        if "pii" not in seen and _FALLBACK_LOG_PII_RE.search(code):
-            seen.add("pii")
+        if _FALLBACK_LOG_PII_RE.search(code):
             findings.append({
                 "severity": "blocker",
                 "category": "security",

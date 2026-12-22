@@ -5,6 +5,8 @@
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
+- Python Stage 0 fallback scanner: it now reports every matching line, not only the first line per rule. An unchanged `verify=False` line no longer hides an added one.
+- Python Stage 0: source that makes `ast.parse` or `tokenize` raise `RecursionError`, `MemoryError`, `ValueError` or `SystemError` no longer stops `analyze_pr`. It becomes a coverage gap, and the fallback scanner still runs.
 - Python Stage 0 analyzer (`agents/iris/analyzers/python_analyzer.py` and `incremental.py`): partial/indented diff hunks no longer fail open with `[]`. Parses via direct AST, `textwrap.dedent`, `if True:` wrapper, and normalized wrapper while keeping `tree=` and `end_line`; unparseable chunks always record `coverage_gaps` and run a comment/string/docstring-aware fallback scanner (`tokenize` + stateful fallback, bounded `while True:` excluded and downgraded to `fix`). Added evals `py-unparseable-hunk-verify-false` and `clean-py-docstring-and-bounded-while`.
 - Stage 0 alerts are now merged into the review findings in code, so the model can no longer turn a deterministic blocker into `clean`.
 - A diff truncated by the prioritizer now forces `coverage: partial` (never `clean`); `analyze_pr` returns `diff_truncated`.
