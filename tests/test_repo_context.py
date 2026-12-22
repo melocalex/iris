@@ -14,9 +14,9 @@ from agents.iris.repo_context import MAX_CONTEXT_CHARS, REVIEW_TOOLS, RepoTools
 from agents.iris.review_engines import LLMEngine
 from agents.iris.watcher import execute_pr_review
 from core import db, engine, llm_http, repo_reader
-from core.config import AgentConfig
+from core.config import AgentConfig, LLMConfig, ProviderSettings
 from core.health import MetricsRegistry
-from core.llm_adapters import FakeAdapter
+from core.llm_adapters import FakeAdapter, FallbackAdapter, build_adapter
 from core.llm_types import ModelResponse
 from core.memory import Memory
 
@@ -183,18 +183,19 @@ def test_model_cannot_choose_repository_or_other_tools(reader):
     assert "caller.py" not in sent
 
 
-def test_last_step_has_no_tools_and_asks_for_the_answer(reader):
-    tools_sent = []
+def test_last_step_forbids_tools_and_asks_for_the_answer(reader):
+    allowed = []
 
     class Curious(FakeAdapter):
-        def call(self, system_prompt, messages, tools, *, max_tokens):
-            tools_sent.append(sorted(t["name"] for t in tools))
+        def call(self, system_prompt, messages, tools, *, max_tokens, allow_tools=True):
+            assert sorted(t["name"] for t in tools) == sorted(REVIEW_TOOLS)
+            allowed.append(allow_tools)
             super().call(system_prompt, messages, tools, max_tokens=max_tokens)
-            return call("list_dir") if tools else ModelResponse(text=OK)
+            return call("list_dir") if allow_tools else ModelResponse(text=OK)
 
     adapter = Curious()
     assert review(adapter, lambda *_: reader, max_steps=3)["verdict"] == "clean"
-    assert tools_sent == [sorted(REVIEW_TOOLS), sorted(REVIEW_TOOLS), []]
+    assert allowed == [True, True, False]
     assert "Answer now" in adapter.recorded_messages[-1][-1]["content"]
 
 
@@ -235,6 +236,26 @@ def test_anthropic_tool_loop_uses_the_prompt_cache(monkeypatch):
     assert sent[0]["messages"] == messages == [{"role": "user", "content": "question"}]
     (block,) = sent[1]["messages"][0]["content"]
     assert block == {"type": "text", "text": "question", "cache_control": {"type": "ephemeral"}}
+
+
+def test_request_of_the_last_step_for_each_provider(monkeypatch):
+    """OpenRouter needs `tools` in every request. Ollama ignores `tool_choice`, and Gemini does not document `none`."""
+    sent = []
+    monkeypatch.setattr(llm_http, "_post_json", lambda url, payload, *a, **k: sent.append(payload) or {})
+    choices = {}
+    for name in ("anthropic", "openai", "openrouter", "gemini", "ollama"):
+        cfg = AgentConfig(llm=LLMConfig(providers=(ProviderSettings(name, "m"),)))
+        adapter = FallbackAdapter([build_adapter(cfg, environ={f"IRIS_{name.upper()}_API_KEY": "placeholder"})])
+        for allow in (True, False):
+            sent.clear()
+            messages = [{"role": "user", "content": "question"}]
+            adapter.call("system", messages, [{"name": "a", "description": "b"}], max_tokens=1, allow_tools=allow)
+            choices[name, allow] = ("tools" in sent[0], sent[0].get("tool_choice"))
+            assert "cache_control" not in json.dumps(sent[0]) or (name, allow) == ("anthropic", True)
+    assert {k: v for k, v in choices.items() if k[1]} == {(n, True): (True, None) for n, _ in choices}
+    assert choices["anthropic", False] == (True, {"type": "none"})
+    assert choices["openai", False] == choices["openrouter", False] == (True, "none")
+    assert choices["ollama", False] == choices["gemini", False] == (False, None)
 
 
 def test_configuration():

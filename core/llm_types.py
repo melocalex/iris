@@ -38,5 +38,8 @@ class ModelAdapter(Protocol):
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
-    ) -> ModelResponse: ...
+        allow_tools: bool = True,
+    ) -> ModelResponse:
+        """With `allow_tools=False` the model must answer in text. `tools` still lists what earlier steps used."""
+        ...
 

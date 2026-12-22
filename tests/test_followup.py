@@ -222,6 +222,14 @@ def test_a_tool_citation_is_not_followed(pr):
     assert pr.review(MOVED)["verdict"] == "clean"
 
 
+def test_a_finding_without_a_quote_is_not_followed(pr):
+    """Nothing can show when it changes. A row from an older version, with an empty quote, is not read either."""
+    pr.review(FIRST, [{**NIT, "evidence": ""}])
+    assert pr.conn.execute("SELECT evidence FROM review_findings").fetchall() == [(None,)]
+    pr.conn.execute("UPDATE review_findings SET evidence = ''")
+    assert Memory(pr.conn).open_findings("org/api", 5) == []
+
+
 def test_stage0_and_hidden_findings_are_not_followed(pr):
     pr.review(patch("requests.get(url, verify=False)", path="a.py"), [])
     assert pr.rows() and not Memory(pr.conn).open_findings("org/api", 5)

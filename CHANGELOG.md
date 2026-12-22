@@ -3,16 +3,18 @@
 ## Unreleased
 ### Pull request reviews ([guide](docs/pull-request-reviews.md))
 - **Repository context** (`review.repo_context`, off by default): the native reviewer reads files, lists directories and searches code at the PR head commit. Code sets the repository and commit. If the fetch fails after the model asks for a file, coverage is `partial`.
-- **Follow-up:** Iris gives the open model findings back to the model on each new commit. Python decides the state of a blocker from the quoted line. **Behavior change:** a blocker no longer disappears when a later review does not mention it, and Iris does not post the same inline comment again.
+- **Follow-up:** Iris gives the open model findings back to the model on each new commit. Python decides the state of a blocker from the quoted line. A finding without a quoted line is not followed. **Behavior change:** a blocker no longer disappears when a later review does not mention it, and Iris does not post the same inline comment again.
 - **Suggested changes:** the prompt asks for one-line replacements. Iris posts one only when the finding quotes the exact added line, and keeps its indentation. **Behavior change:** the validator drops any other `code_suggestion` when it has the diff.
 - **Comments** (`review.pr_comments`, off by default): `@iris review` and replies to findings start another review of the same commit, at most two for each commit. `@iris release <sha>: <reason>` now works. The guide described it, but no code called it.
-- The last step of a review tool loop has no tools, so the review ends with an answer. The Anthropic adapter marks tool loops for the prompt cache.
+- The last step of a review tool loop forbids tool calls, so the review ends with an answer. It still lists the tools, because OpenRouter needs them in every request. A custom provider must accept `allow_tools`. The Anthropic adapter marks tool loops for the prompt cache.
 - SQLite schema version 3 adds `review_findings.evidence`. Iris makes a backup before the upgrade. **Breaking:** an older version of Iris refuses the upgraded database.
 - **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
 ### Other
 - Docs: added a root `AGENTS.md` for coding agents working on the repository (setup, repo map, invariants that must never be weakened, test and PR rules), with `CLAUDE.md` importing it.
 - Docs: restructured `AGENTS.md` as a full repository guide: agent working rules and limits, ASD-STE100 writing rules, domain rules and pitfalls each with a _Why_ line and the enforcing file, integrations, database rules with in-repo examples, and security rules.
+- Python: the missing-timeout rule no longer fires on a local variable with the name `requests` or `httpx`.
+- Comments: a long comment with many spaces no longer blocks the watcher while it reads the release command.
 - SQL: `EXECUTE IMMEDIATE '...'` literals in PL/SQL blocks are unescaped (`''`) and analyzed as complete statements, so a `DEFAULT` on one column of `ADD (a ..., b ...)` no longer hides `b ... NOT NULL`. New eval `oracle-execute-immediate-not-null`.
 ### Security / correctness
 - Python Stage 0 fallback scanner: it now reports every matching line, not only the first line per rule. An unchanged `verify=False` line no longer hides an added one.

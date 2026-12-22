@@ -27,6 +27,7 @@ WINDOW = timedelta(hours=24)
 MAX_ROUNDS_PER_HEAD = 2  # a comment costs money: bound what one commit can ask for
 MAX_REPLIES = 20
 MAX_REPLY_CHARS = 1500
+MAX_REQUESTS = 1000
 MAX_LISTED_COMMITS = 250  # GitHub lists no more commits of one PR
 _TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _REVIEW_COMMAND = re.compile(r"\s*@([A-Za-z0-9_\-]+)\s+review\s*", re.I)
@@ -36,12 +37,16 @@ LastReviews = dict[tuple[int, str], str]
 
 
 def load_requests(conn: sqlite3.Connection, repo: str) -> dict[tuple[int, str], list[dict[str, Any]]]:
-    """All review requests of one repository by PR and head, oldest first."""
+    """The latest review requests of one repository by PR and head, oldest first."""
     found: dict[tuple[int, str], list[dict[str, Any]]] = {}
-    for (raw,) in conn.execute("SELECT payload FROM events WHERE kind = 'review_request' ORDER BY rowid"):
+    rows = conn.execute(
+        "SELECT payload FROM events WHERE kind = 'review_request' AND json_extract(payload, '$.repo') = ? "
+        "ORDER BY rowid DESC LIMIT ?",
+        (repo, MAX_REQUESTS),
+    ).fetchall()
+    for (raw,) in reversed(rows):
         data = json.loads(raw)
-        if data["repo"] == repo:
-            found.setdefault((data["pr_number"], data["head_sha"]), []).append(data)
+        found.setdefault((data["pr_number"], data["head_sha"]), []).append(data)
     return found
 
 
@@ -91,10 +96,15 @@ def collect(
         return counts
     since = (datetime.now(timezone.utc) - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    comments = github.list_comments_since(repo, "issues", since)
+    keys = json.dumps([f"release:{repo}:{c['id']}" for c in comments])
     with closing(db.connect(db_path)) as conn:
         requests = load_requests(conn, repo)
         done = {
-            row[0] for row in conn.execute("SELECT dedup_key FROM events WHERE kind = 'review_released'")
+            row[0]
+            for row in conn.execute(
+                "SELECT dedup_key FROM events WHERE dedup_key IN (SELECT value FROM json_each(?))", (keys,)
+            )
         }
     seen = {cid for rounds in requests.values() for r in rounds for cid in r["comment_ids"]}
 
@@ -123,7 +133,7 @@ def collect(
             entry["replies"].append(reply)
 
     released: list[tuple[int, str, dict[str, Any], str]] = []
-    for comment in github.list_comments_since(repo, "issues", since):
+    for comment in comments:
         number = int(str(comment["issue_url"]).rsplit("/", 1)[1])
         found = current(comment, number)
         if found is None:
@@ -153,10 +163,10 @@ def collect(
         found = current(comment, number)
         if comment.get("in_reply_to_id") and found is not None and may_ask(comment, found[0]):
             replies.setdefault(number, []).append(comment)
-    for number, comments in replies.items():
+    for number, new_replies in replies.items():
         # One request for each PR with a new reply: the thread can be older than the time window.
         parents = {c["id"]: c for c in github.list_review_comments(repo, number)}
-        for comment in sorted(comments, key=lambda c: c["id"]):
+        for comment in sorted(new_replies, key=lambda c: c["id"]):
             parent = parents.get(comment["in_reply_to_id"])
             if parent is None or _login(parent).lower() != github.login().lower():
                 continue

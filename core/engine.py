@@ -263,7 +263,7 @@ def run_turn(
 ) -> str:
     """Execute a bounded tool-calling turn with native wire formats, Shield gating, and spend accounting.
 
-    With `final_instruction`, the last step sends that text and no tools, so the turn ends with an answer.
+    With `final_instruction`, the last step sends that text and forbids tool calls, so the turn ends with an answer.
     """
     full_system = f"{system_prompt}\n\n{shield.fence_rule(turn.nonce)}"
     messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
@@ -286,7 +286,8 @@ def run_turn(
         last_step = bool(final_instruction) and step == max_steps - 1
         if last_step:
             messages.append({"role": "user", "content": final_instruction})
-        resp = adapter.call(full_system, messages, [] if last_step else tool_defs, max_tokens=max_tokens)
+        options = {"allow_tools": False} if last_step else {}
+        resp = adapter.call(full_system, messages, tool_defs, max_tokens=max_tokens, **options)
         turn.input_tokens += resp.input_tokens
         turn.cache_write_tokens += resp.cache_write_tokens
         turn.cache_read_tokens += resp.cache_read_tokens

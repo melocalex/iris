@@ -88,5 +88,9 @@ llm_adapters.register_provider(ProviderSpec(
 ))
 ```
 
-Then list `vllm` in `llm.providers`. A provider with its own protocol implements `ModelAdapter.call()`
+Then list `vllm` in `llm.providers`. `OpenAICompatibleAdapter` sends `tool_choice: none` in the last step of a review with repository context.
+Pass `supports_tool_choice=False` for a server that ignores or refuses it. The adapter then sends no tools in that step.
+Iris does this for Ollama and Gemini.
+
+A provider with its own protocol implements `ModelAdapter.call()`, including the `allow_tools` argument,
 and registers with `wire="anthropic"`, `wire="openai"`, or another name (plain-JSON tool transcript).

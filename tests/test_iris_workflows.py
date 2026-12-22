@@ -5,6 +5,7 @@ import datetime
 import hashlib
 from pathlib import Path
 import tempfile
+import time
 
 from agents.iris import approval, audit, maintenance, status
 from agents.iris.watcher import detect_post_merge_prs, resolve_app_author, should_review_pr
@@ -44,6 +45,17 @@ def test_approval_requires_operator_and_exact_head() -> None:
         repo="org/api", pr_number=10, current_head_sha="aaa1111", pr_is_open=True,
     )
     assert ok is False
+
+
+def test_release_command_with_long_whitespace_is_fast() -> None:
+    """Anyone can comment on a public PR. The time must not grow with the square of the length."""
+    gap = " " * 30_000
+    started = time.monotonic()
+    ok, _, note = status.parse_release_command(
+        f"@iris release {'a' * 40}: x{gap}y{gap}z{gap}",
+        bot_handle="iris", comment_author="lead", pr_author="dev", allowed_logins=frozenset({"lead"}), head_sha="a" * 40,
+    )
+    assert ok and note == f"x{gap}y{gap}z" and time.monotonic() - started < 1
 
 
 def test_release_command_anti_gaming() -> None:

@@ -169,8 +169,9 @@ class FakeAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
-        _ = (system_prompt, tools, max_tokens)
+        _ = (system_prompt, tools, max_tokens, allow_tools)
         self.recorded_messages.append([dict(m) for m in messages])
         idx = min(self.calls, len(self._script) - 1)
         self.calls += 1
@@ -219,14 +220,16 @@ class FallbackAdapter:
         tools: list[dict[str, Any]],
         *,
         max_tokens: int,
+        allow_tools: bool = True,
     ) -> ModelResponse:
         wire = _history_wire(messages)
         candidates = [a for a in self.adapters if wire is None or wire_format(a.provider) == wire]
         errors: list[str] = []
         only_credit = True
+        options = {} if allow_tools else {"allow_tools": False}
         for adapter in candidates:
             try:
-                resp = adapter.call(system_prompt, messages, tools, max_tokens=max_tokens)
+                resp = adapter.call(system_prompt, messages, tools, max_tokens=max_tokens, **options)
             except (CreditExhaustedError, ProviderUnavailableError) as exc:
                 only_credit = only_credit and isinstance(exc, CreditExhaustedError)
                 errors.append(f"{adapter.provider}: {secrets.redact(str(exc))[:200]}")
@@ -260,7 +263,9 @@ def _history_wire(messages: list[dict[str, Any]]) -> str | None:
 # --------------------------------------------------------------------------------------------
 
 
-def _openai_compatible(name: str, label: str, base_url: str, *, token_param: str = "max_tokens") -> ProviderSpec:
+def _openai_compatible(
+    name: str, label: str, base_url: str, *, token_param: str = "max_tokens", supports_tool_choice: bool = True
+) -> ProviderSpec:
     def factory(s: config.ProviderSettings, key: str, _llm: config.LLMConfig) -> ModelAdapter:
         return OpenAICompatibleAdapter(
             provider=name,
@@ -269,6 +274,7 @@ def _openai_compatible(name: str, label: str, base_url: str, *, token_param: str
             base_url=s.base_url or base_url,
             label=label,
             token_param=token_param,
+            supports_tool_choice=supports_tool_choice,
         )
 
     return ProviderSpec(name=name, wire=WIRE_OPENAI, factory=factory, default_base_url=base_url)
@@ -290,8 +296,9 @@ register_provider(ProviderSpec(
 register_provider(_openai_compatible(
     "openai", "OpenAI", "https://api.openai.com/v1", token_param="max_completion_tokens"
 ))
+# The Gemini documentation does not list `tool_choice: none`. An HTTP 400 would stop the review.
 register_provider(_openai_compatible(
-    "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"
+    "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", supports_tool_choice=False
 ))
 register_provider(ProviderSpec(
     name="ollama",
@@ -304,6 +311,7 @@ register_provider(ProviderSpec(
         api_key=key,
         base_url=s.base_url or "http://127.0.0.1:11434/v1",
         label="Ollama",
+        supports_tool_choice=False,
     ),
 ))
 register_provider(ProviderSpec(
