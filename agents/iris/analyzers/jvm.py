@@ -33,7 +33,7 @@ def decode_unicode_escapes(source: str) -> str:
     r"""Translate the ASCII `\uXXXX` escapes of Java source, as the compiler does before it reads comments.
 
     A backslash after an odd number of backslashes starts no escape. NUL and non-ASCII escapes stay as text:
-    no rule needs them, and half of a surrogate pair cannot be encoded.
+    a NUL stops the semantic parser, and half of a surrogate pair cannot be encoded.
     """
 
     def char(match: re.Match[str]) -> str:

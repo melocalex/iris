@@ -1,6 +1,8 @@
 """Stage 0 must read the code after a line end that the diff does not show as a new line."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from agents.iris.preflight import analyze_pr
@@ -200,3 +202,11 @@ def test_semantic_analysis_reads_java_escapes(tmp_path, line: str, alerts: int, 
     result = analyze_pr(diff, load_source=lambda _path: "\n".join(rows) + "\n", custom_rules_path=rules)
     assert result["coverage_gaps"] == gaps
     assert [a["file_line"] for a in result["alerts"] if "Sensitive value" in a["message"]] == [3] * alerts
+
+
+@pytest.mark.parametrize("part", ["\\", "u", "\\u00", "\\u0061"], ids=["backslash", "u", "open", "escape"])
+def test_java_escapes_in_a_long_line_take_linear_time(part: str) -> None:
+    line = "\\" + part * (400_000 // len(part))  # The time must not grow with the square of this length.
+    start = time.perf_counter()
+    analyze_pr(_diff("app/A.java", f"+{line}"))
+    assert time.perf_counter() - start < 5
