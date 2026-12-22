@@ -331,7 +331,7 @@ def analyze_sql_migration(path: str, sql: str, dialect: str | None = None) -> li
     if "\r" in sql:
         ends_line, inside_line = (analyze_sql_migration(path, sql.replace("\r", c), dialect) for c in "\n ")
         return ends_line + [f for f in inside_line if f not in ends_line]
-    d =normalize_dialect(dialect) or detect_dialect(path, sql) or DEFAULT_DIALECT
+    d = normalize_dialect(dialect) or detect_dialect(path, sql) or DEFAULT_DIALECT
     label = DISPLAY[d]
     findings: list[dict[str, str]] = []
     for stmt in split_sql_statements(sql, d):
