@@ -239,7 +239,7 @@ def test_anthropic_tool_loop_uses_the_prompt_cache(monkeypatch):
 
 
 def test_request_of_the_last_step_for_each_provider(monkeypatch):
-    """OpenRouter needs `tools` in every request. Ollama ignores `tool_choice`, so it would still call a tool."""
+    """OpenRouter needs `tools` in every request. Ollama ignores `tool_choice`, and Gemini does not document `none`."""
     sent = []
     monkeypatch.setattr(llm_http, "_post_json", lambda url, payload, *a, **k: sent.append(payload) or {})
     choices = {}
@@ -254,8 +254,8 @@ def test_request_of_the_last_step_for_each_provider(monkeypatch):
             assert "cache_control" not in json.dumps(sent[0]) or (name, allow) == ("anthropic", True)
     assert {k: v for k, v in choices.items() if k[1]} == {(n, True): (True, None) for n, _ in choices}
     assert choices["anthropic", False] == (True, {"type": "none"})
-    assert choices["openai", False] == choices["openrouter", False] == choices["gemini", False] == (True, "none")
-    assert choices["ollama", False] == (False, None)
+    assert choices["openai", False] == choices["openrouter", False] == (True, "none")
+    assert choices["ollama", False] == choices["gemini", False] == (False, None)
 
 
 def test_configuration():
