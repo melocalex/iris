@@ -113,23 +113,32 @@ def _code_only_lines(source: str) -> list[str]:
 
 
 def _parse_python_snippet(path: str, source: str) -> tuple[ast.Module, str, int] | None:
-    """Return `(tree, parsed_source, line_offset)` for full files or indented diff hunks."""
+    """Return `(tree, parsed_source, line_offset)` for full files or indented diff hunks.
+
+    New indentation can only fix a `SyntaxError`. Any other parse error stops the attempts.
+    """
     try:
         return ast.parse(source, filename=path), source, 0
-    except PARSE_ERRORS:
+    except SyntaxError:
         pass
+    except PARSE_ERRORS:
+        return None
 
     dedented = textwrap.dedent(source)
     try:
         return ast.parse(dedented, filename=path), dedented, 0
-    except PARSE_ERRORS:
+    except SyntaxError:
         pass
+    except PARSE_ERRORS:
+        return None
 
     wrapped = "if True:\n" + textwrap.indent(dedented, "    ")
     try:
         return ast.parse(wrapped, filename=path), wrapped, 1
-    except PARSE_ERRORS:
+    except SyntaxError:
         pass
+    except PARSE_ERRORS:
+        return None
 
     # Mixed-indentation hunks concatenated together: normalize each non-empty line to 4 spaces inside `if True:`.
     normalized = "if True:\n" + "\n".join(
