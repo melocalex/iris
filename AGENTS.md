@@ -101,10 +101,11 @@ python -m agents.iris --preflight examples/orders.diff   # Stage 0 on one diff
 | `core/brake.py`, `core/engine.py` | Action Brake (plans `L<n>`, drafts `C<n>`, caps) and the tool-calling turn loop. |
 | `core/mcp_server.py` | MCP stdio harness: `preflight_pr`, `validate_review`, `fence_untrusted`, `mask_pii`, `get_my_profile`. |
 | `core/webhook.py`, `core/github_app.py` | HMAC webhook receiver and the least-privilege GitHub App client. |
+| `core/repo_reader.py`, `agents/iris/repo_context.py` | Bounded reads of one commit from git objects, and the read-only tools of the reviewer. |
 | `core/llm_*.py`, `core/review_config.py` | Provider adapters, fallback chain and review layer config. |
 | `core/transports/` | Slack, Discord, Telegram and OpenBot adapters, and the router that handles approvals. |
 | `agents/iris/preflight.py`, `agents/iris/analyzers/` | **Stage 0**: SQL dialects, ORM migrations, Python AST, JS/TS and optional data flow. |
-| `agents/iris/watcher/` | PR review pipeline (`review_runner.py`), layers, batches, routing and the sweep loop. |
+| `agents/iris/watcher/` | PR review pipeline (`review_runner.py`), follow-up, comments, layers, batches, routing and the sweep loop. |
 | `tests/` | Offline suite for the gates and the mechanics. |
 | `evals/` | Synthetic eval cases (`cases.py`), the runner and history replay. |
 | `docs/` | User and operator guides. |
@@ -122,6 +123,13 @@ Each rule is an order. The _Why_ line gives the cause.
 - A model blocker needs a touched file, a line, and an exact quote of a line that the PR added or deleted there.
   Otherwise the finding becomes `fix` / `unproven`.
   _Why:_ an invented blocker must not stop a PR. (`core/review/schema.py`, `core/review/diff.py`)
+- A model cannot close a blocker from an earlier commit alone. While the quoted line is in the diff, `resolved` or
+  `withdrawn` gives `unconfirmed` and `partial` coverage. Silence keeps the finding.
+  _Why:_ the PR author can write text that asks the model to close it. (`agents/iris/watcher/followup.py`)
+- Code sets the repository and commit of the review tools. A path from the model is only a key in the file list.
+  _Why:_ the App token can read other private repositories. (`agents/iris/repo_context.py`, `core/repo_reader.py`)
+- A comment starts a review or a release only through login, association, account type and time from GitHub.
+  _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
 - On a (category, path, line) collision, the more severe finding wins.
   _Why:_ a shallow layer's `fix` must not swallow a deeper layer's `blocker`. (`core/review/schema.py`)
 - Iris never merges. No `merge` method exists, and none may be added. `APPROVE` happens only after an operator

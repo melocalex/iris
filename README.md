@@ -210,6 +210,15 @@ iris --run
 
 The daemon polls GitHub and stores findings in SQLite. Check `http://127.0.0.1:9108/readyz` for task readiness and `/metrics` for Prometheus counters. With polling disabled, a healthy process may have zero active tasks.
 
+### From the first commit to the merge
+
+- **Repository context.** With `review.repo_context`, the model reads callers and other files at the PR head commit. The tools are read-only.
+- **Follow-up.** On each new commit, Iris checks its open findings again. A model cannot close a blocker while the quoted line is still in the diff.
+- **Suggested changes.** GitHub shows a one-line fix with a commit button. The finding must quote the exact line that the fix replaces.
+- **Comments.** With `review.pr_comments`, people reply to a finding, write `@iris review`, or release a commit with a reason.
+
+See [Repository context, follow-up and comments](docs/pull-request-reviews.md) for the rules and limits.
+
 **Data boundary.** Disabling publication still allows configured providers to receive source code and PR text. Review the [provider chain](docs/llm-providers.md), [secret handling](docs/secrets.md) and [deployment guide](docs/production.md) before connecting private repositories. Iris exposes no merge operation.
 
 ## Evaluation
@@ -222,7 +231,7 @@ python -m pytest
 python -m evals.runner
 ```
 
-The [31 synthetic cases](docs/evaluation.md#synthetic-eval-matrix) cover 16 expected blockers, five advisory cases and ten clean controls. The [outage tests](tests/test_outage_lab.py) use local HTTP servers and temporary databases. No provider credentials are required.
+The [33 synthetic cases](docs/evaluation.md#synthetic-eval-matrix) cover 17 expected blockers, five advisory cases and eleven clean controls. The [outage tests](tests/test_outage_lab.py) use local HTTP servers and temporary databases. No provider credentials are required.
 
 In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-source-reviewer), a stub reviewer received every changed hunk for 114 PRs. Six remained partial. This measures how much code reached the reviewer. Measuring defect recall requires independently labeled changes.
 
@@ -231,6 +240,7 @@ In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-s
 | Task | Guides |
 | --- | --- |
 | Choose review engines | [Anthropic, OpenAI, OpenRouter, Gemini and Ollama](docs/llm-providers.md) · [Open Code Review and deep audits](docs/review-layers.md) |
+| Follow a PR from commit to commit | [Repository context, follow-up and comments](docs/pull-request-reviews.md) |
 | Tune review behavior | [Cost routing, local feedback and contracts](docs/review-intelligence.md) · [Custom rules](config/preflight.example.yml) |
 | Run a service | [Operations](docs/production.md) · [Docker](deploy/Dockerfile) · [systemd](deploy/iris.service) · [Grafana dashboard](deploy/iris-dashboard.json) |
 | Connect an MCP host | [OpenBot](docs/openbot.md) · [Antigravity](docs/integrations/antigravity.md) · [MCP server](core/mcp_server.py) |

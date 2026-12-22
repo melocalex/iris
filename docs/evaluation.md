@@ -11,7 +11,7 @@ python -m pytest
 python -m evals.runner
 ```
 
-The runner compares each case's highest alert severity and expected message fragments with the output of `analyze_pr`. It exits with a nonzero status on a mismatch. The 31 cases include 16 expected blockers, five advisory cases and ten clean controls. A clean fixture means the preflight emitted no alerts. A full PR review has a separate coverage requirement.
+The runner compares each case's highest alert severity and expected message fragments with the output of `analyze_pr`. It exits with a nonzero status on a mismatch. The 33 cases include 17 expected blockers, five advisory cases and eleven clean controls. A clean fixture means the preflight emitted no alerts. A full PR review has a separate coverage requirement.
 
 ## Synthetic eval matrix
 
