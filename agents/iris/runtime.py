@@ -8,6 +8,7 @@ import time
 from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
+from .analyzers.linters import check_linters
 from .review_engines import LLMEngine, build_engines
 from .status import STATUS_CONTEXT
 from .watcher import WatchSweepError, run_watch_sweep
@@ -29,6 +30,7 @@ def validate_runtime(cfg):
         raise ValueError("review.repo_context requires llm.max_tool_steps of 2 or more")
     if cfg.pr_comments and not cfg.post_reviews:
         raise ValueError("review.pr_comments requires review.post_reviews")
+    check_linters(cfg.linters)
     if cfg.economy_model and not (cfg.cost_routing and cfg.llm.active_providers):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
@@ -120,6 +122,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 max_batches=cfg.max_batches,
                 clone=clone,
                 custom_rules_path=rules,
+                linters=cfg.linters,
                 post_review_fn=publish,
                 set_status_fn=status,
                 post_reviews=cfg.post_reviews,

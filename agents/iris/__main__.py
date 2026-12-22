@@ -65,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
             def loader(path):
                 return read_object_file(args.source_repo,path,args.head)
         result = analyze_pr(args.preflight.read_text(encoding="utf-8"),repo=args.repo,
-                            load_source=loader,custom_rules_path=rules,diff_limit=cfg.diff_limit)
+                            load_source=loader,custom_rules_path=rules,diff_limit=cfg.diff_limit,
+                            linters=cfg.linters)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 

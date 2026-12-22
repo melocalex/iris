@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from copy import copy
 from pathlib import Path
 from typing import Any, Callable
@@ -11,7 +12,7 @@ from core import engine, review, shield
 from core.memory import Memory
 from core.repo_reader import RepoReader
 
-from core.review_config import ReviewLayersConfig
+from core.review_config import LinterConfig, ReviewLayersConfig
 
 from .. import approval, audit, feedback, preflight, status
 from ..review_engines import FnEngine, LLMEngine, ReviewContext, ReviewEngine
@@ -42,6 +43,7 @@ def execute_pr_review(
     post_status: bool = False,
     is_post_merge: bool = False,
     custom_rules_path: Path | None = None,
+    linters: tuple[LinterConfig, ...] = (),
     layers_config: ReviewLayersConfig | None = None,
     engines: dict[str, ReviewEngine] | None = None,
     clone: Path | None = None,
@@ -67,6 +69,7 @@ def execute_pr_review(
         checks=checks,
         diff_limit=diff_limit,
         custom_rules_path=custom_rules_path,
+        linters=linters,
         load_source=(lambda path: load_source(repo, head_sha, path)) if load_source else None,
     )
     touched = set(stage0["touched_files"])
@@ -189,9 +192,17 @@ def execute_pr_review(
     shown = {id(f) for f in visible}
     commentable = review.parse_commentable_lines(diff)
     # A carried finding already has a comment on the PR. The "Prior findings" list shows its state.
+    # Stage 0 finds the same problem again on each commit. Comment again only when there are more of them.
+    reported = mem.last_reported(repo, pr_num)
+    now = Counter((f.path, f.claim) for f in visible if f.deterministic and f.path)
+    repeats = [
+        f for f in visible if f.deterministic and f.path and now[f.path, f.claim] <= reported.get((f.path, f.claim), 0)
+    ]
+    known = carried | {id(f) for f in repeats}
     inline_comments, body_only = review.build_inline_comments(
-        [f for f in visible if id(f) not in carried], commentable
+        [f for f in visible if id(f) not in known], commentable
     )
+    body_only += repeats
     display = copy(validated)
     display.findings = visible
     if hidden:

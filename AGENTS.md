@@ -104,7 +104,7 @@ python -m agents.iris --preflight examples/orders.diff   # Stage 0 on one diff
 | `core/repo_reader.py`, `agents/iris/repo_context.py` | Bounded reads of one commit from git objects, and the read-only tools of the reviewer. |
 | `core/llm_*.py`, `core/review_config.py` | Provider adapters, fallback chain and review layer config. |
 | `core/transports/` | Slack, Discord, Telegram and OpenBot adapters, and the router that handles approvals. |
-| `agents/iris/preflight.py`, `agents/iris/analyzers/` | **Stage 0**: SQL dialects, ORM migrations, Python AST, JS/TS and optional data flow. |
+| `agents/iris/preflight.py`, `agents/iris/analyzers/` | **Stage 0**: SQL dialects, ORM migrations, Python AST, JS/TS, external linters and optional data flow. |
 | `agents/iris/watcher/` | PR review pipeline (`review_runner.py`), follow-up, comments, layers, batches, routing and the sweep loop. |
 | `tests/` | Offline suite for the gates and the mechanics. |
 | `evals/` | Synthetic eval cases (`cases.py`), the runner and history replay. |
@@ -130,6 +130,8 @@ Each rule is an order. The _Why_ line gives the cause.
   _Why:_ the App token can read other private repositories. (`agents/iris/repo_context.py`, `core/repo_reader.py`)
 - A comment starts a review or a release only through login, association, account type and time from GitHub.
   _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
+- A linter never reads settings from the PR, and a linter that did not finish is a coverage gap.
+  _Why:_ the PR author could otherwise switch the linter off. (`agents/iris/analyzers/linters.py`)
 - On a (category, path, line) collision, the more severe finding wins.
   _Why:_ a shallow layer's `fix` must not swallow a deeper layer's `blocker`. (`core/review/schema.py`)
 - Iris never merges. No `merge` method exists, and none may be added. `APPROVE` happens only after an operator

@@ -13,10 +13,10 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
-import threading
 from pathlib import Path
 
 from . import claude_cli, secrets
+from .process import bounded_output
 
 MAX_FILE_BYTES = 1_000_000
 MAX_READ_LINES = 400
@@ -177,26 +177,10 @@ class RepoReader:
 
 def _bounded_output(command: list[str], *, timeout: int = 20) -> bytes:
     """Read at most the grep limit plus one byte, so a common word cannot fill the memory."""
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env())
-    expired = threading.Event()
-
-    def stop() -> None:
-        expired.set()
-        proc.kill()
-
-    timer = threading.Timer(timeout, stop)
-    timer.start()
     try:
-        assert proc.stdout is not None
-        raw = proc.stdout.read(_MAX_GREP_BYTES + 1)
-        if len(raw) > _MAX_GREP_BYTES:
-            proc.kill()
-        code = proc.wait()
-    finally:
-        timer.cancel()
-        proc.stdout.close()
-    if expired.is_set():
-        raise TimeoutError("Search took too long: use a longer text or a path")
+        raw, code = bounded_output(command, env=_env(), limit=_MAX_GREP_BYTES, timeout=timeout)
+    except TimeoutError:
+        raise TimeoutError("Search took too long: use a longer text or a path") from None
     if code not in (0, 1) and len(raw) <= _MAX_GREP_BYTES:  # 1 means no match
         raise RuntimeError("Search failed")
     return raw

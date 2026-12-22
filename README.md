@@ -241,6 +241,7 @@ In a separate [120-PR replay](docs/evaluation.md#historical-replay-of-the-open-s
 | --- | --- |
 | Choose review engines | [Anthropic, OpenAI, OpenRouter, Gemini and Ollama](docs/llm-providers.md) · [Open Code Review and deep audits](docs/review-layers.md) |
 | Follow a PR from commit to commit | [Repository context, follow-up and comments](docs/pull-request-reviews.md) |
+| Add linters | [shellcheck, actionlint, biome, gitleaks and SARIF tools](docs/linters.md) |
 | Tune review behavior | [Cost routing, local feedback and contracts](docs/review-intelligence.md) · [Custom rules](config/preflight.example.yml) |
 | Run a service | [Operations](docs/production.md) · [Docker](deploy/Dockerfile) · [systemd](deploy/iris.service) · [Grafana dashboard](deploy/iris-dashboard.json) |
 | Connect an MCP host | [OpenBot](docs/openbot.md) · [Antigravity](docs/integrations/antigravity.md) · [MCP server](core/mcp_server.py) |

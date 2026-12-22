@@ -54,6 +54,9 @@ review:
   require_approval_dm: false
   # engine: native            # legacy (ignored when `layers` is set): native = [llm], ocr = [ocr]
   enable_claude_cli: true     # Allows the `claude_cli` deep engine; must be false in prod
+  # linters:                          # external linters in Stage 0 (docs/linters.md)
+  #   - shellcheck                    # also: actionlint, biome, gitleaks
+  #   - {name: gitleaks, severity: blocker}
   # Layers after the always-on Stage 0 preflight (docs/review-layers.md): ocr | llm | deep
   layers: [stage0, llm]
   deep:
