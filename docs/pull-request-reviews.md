@@ -76,7 +76,7 @@ A model wrote it, and the model read text from the PR author.
 ## Answer comments
 
 With `review.pr_comments`, the watcher reads new comments on open PRs every 120 seconds. It needs read access to
-issues and pull requests. It opens no inbound port.
+issues and pull requests. It opens no inbound port. An optional [webhook](webhook.md) makes it react at once.
 
 ### Ask for a review
 
