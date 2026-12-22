@@ -6,7 +6,7 @@ The model proposes a state for each open finding. Python decides it:
 - "resolved" or "withdrawn" for a blocker counts only when the quoted line left the diff, in a new commit,
   and the review read the whole PR. Otherwise the result is `unconfirmed`. That makes coverage partial, so
   the PR can be neither green nor blocked on the word of the model alone.
-- When the PR no longer changes the file, a blocker is resolved. A renamed file keeps its blocker.
+- The same rule applies when the file left the PR: the author can rename it and edit the line in one commit.
 - Unknown ids are ignored. For two answers about one id, the more careful one counts.
 """
 from __future__ import annotations
@@ -83,6 +83,13 @@ def prompt_block(
     return text, frozenset(row["id"] for row in rows)
 
 
+def batch_answers(raw: Any, ids: frozenset[str]) -> list[dict[str, Any]]:
+    """Answers of one batch about the findings that it received. As for a whole review, silence means `kept`."""
+    answers = [p for p in raw or [] if isinstance(p, dict) and str(p.get("id")) in ids]
+    answered = {str(p["id"]) for p in answers if str(p.get("status")).lower() in _CARE}
+    return answers + [{"id": i, "status": "kept"} for i in sorted(ids - answered)]
+
+
 def _same(finding: Finding, prior: dict[str, Any], path: str | None, line: int | None) -> bool:
     if finding.deterministic or finding.path != path or finding.category != prior["category"]:
         return False
@@ -144,8 +151,6 @@ def follow_up(
             state = "kept"  # nothing changed since the last review
         reason = claim.reason[:300] if claim else ""
         path, line = _locate(patches, prior)
-        if prior["severity"] == "blocker" and path not in patches:
-            state, reason = "resolved", "This PR no longer changes the file."
         repeat = next((f for f in findings if _same(f, prior, path, line)), None)
         if repeat is not None:
             new, old = _RANK[repeat.severity], _RANK[prior["severity"]]
@@ -161,7 +166,7 @@ def follow_up(
                 state = "kept"
 
         why = ""
-        if prior["severity"] == "blocker" and path in patches:
+        if prior["severity"] == "blocker":
             why = _doubt(state, line, new_code=not same_commit, complete=review.coverage == "complete")
         if why:
             notes.append(f"Blocker {prior['id']} from an earlier commit is unconfirmed: {why}.")

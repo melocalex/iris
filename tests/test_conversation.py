@@ -26,9 +26,10 @@ def person(login, kind="User"):
     return {"login": login, "type": kind}
 
 
-def commit(*logins):
+def commit(*logins, sha=SHA):
     """GitHub gives null for a person whose commit email belongs to no account."""
-    return {role: login and {"login": login} for role, login in zip(("author", "committer"), logins, strict=True)}
+    people = {role: login and {"login": login} for role, login in zip(("author", "committer"), logins, strict=True)}
+    return {"sha": sha, **people}
 
 
 class GitHub:
@@ -247,6 +248,7 @@ def test_release_refusals(lab, options):
         [commit("author", None)],
         [commit("author", "author")] * 250,  # GitHub cuts the list here
         [],
+        [commit("author", "author", sha="b" * 40)],  # the author pushed again: this list is about another head
     ],
 )
 def test_commit_writer_cannot_release(lab, opener, commits):

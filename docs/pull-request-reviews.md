@@ -50,11 +50,12 @@ back to the model. The model proposes a state. Python decides it.
 | is not in the diff | `resolved` or `withdrawn`, after a new commit and a complete read | as proposed | The finding closes. |
 | is not in the diff | `resolved` or `withdrawn`, in any other case | `unconfirmed` | Coverage is `partial`. The status is `pending`. |
 | is not in the diff | nothing, or `kept` | `unconfirmed` | Coverage is `partial`. The status is `pending`. |
-| is in a file that the PR no longer changes | anything | `resolved` | The finding closes. |
 
 This table applies to blockers. For a `fix` or a `suggestion`, the state from the model counts. Silence means `kept`.
 
 - Iris posts one inline comment for each finding. Later reviews list its state below **Prior findings**.
+- The same rules apply when the PR no longer changes the file, because the author can rename it.
+- A large diff goes to the model in batches. Each batch that receives a finding must confirm that it is closed.
 - Stage 0 findings are not in this list. Stage 0 finds them again on each commit.
 - Findings from before the upgrade have no stored quote. Iris does not follow them.
 - Open Code Review cites a path and a line, not code. Iris does not follow its findings.

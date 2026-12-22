@@ -58,10 +58,13 @@ def reply_block(replies: list[dict[str, Any]], nonce: str) -> str:
     )
 
 
-def _may_have_written(login: str, commits: list[dict[str, Any]]) -> bool:
-    """Whether this person can be a writer of the PR. An unknown writer or a list that GitHub cuts counts as yes."""
+def _may_have_written(login: str, sha: str, commits: list[dict[str, Any]]) -> bool:
+    """Whether this person can be a writer of the PR at `sha`.
+
+    An unknown writer counts as yes. So does a list that GitHub cuts, or one that a new push made different.
+    """
     people = [commit.get(role) for commit in commits for role in ("author", "committer")]
-    if not people or len(commits) >= MAX_LISTED_COMMITS or not all(people):
+    if len(commits) >= MAX_LISTED_COMMITS or not all(people) or sha not in {c.get("sha") for c in commits}:
         return True
     return login.lower() in {str(p.get("login") or "").lower() for p in people}
 
@@ -141,7 +144,7 @@ def collect(
                 was_edited=comment.get("updated_at") != comment["created_at"],
             )
             # Whoever wrote a commit is an author too, even when another account opened the PR.
-            if ok and not _may_have_written(_login(comment), github.get_pr_commits(repo, number)):
+            if ok and not _may_have_written(_login(comment), sha, github.get_pr_commits(repo, number)):
                 released.append((number, sha, comment, note))
 
     replies: dict[int, list[dict[str, Any]]] = {}

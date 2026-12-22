@@ -9,7 +9,7 @@ import pytest
 
 from agents.iris.review_engines import FnEngine
 from agents.iris.watcher import execute_pr_review
-from agents.iris.watcher.followup import MAX_PRIORS
+from agents.iris.watcher.followup import MAX_PRIORS, batch_answers
 from core import db
 from core.config import AgentConfig
 from core.memory import Memory
@@ -79,7 +79,10 @@ def says(status, finding_id="A1"):
         (FIXED, says("withdrawn"), "clean", "withdrawn", "withdrawn"),
         (FIXED, says("kept"), "inconclusive", "unconfirmed", "open"),
         (FIXED, [], "inconclusive", "unconfirmed", "open"),
-        (patch("x", path="other.sh"), [], "clean", "resolved", "resolved"),  # the PR dropped the file
+        (patch("x", path="other.sh"), says("resolved"), "clean", "resolved", "resolved"),  # the PR dropped the file
+        (patch("x", path="other.sh"), [], "inconclusive", "unconfirmed", "open"),
+        # The author renamed the file and also edited the line. The model still sees the defect.
+        (patch(BAD + " # v2", path="renamed.sh"), says("kept"), "inconclusive", "unconfirmed", "open"),
         (patch(BAD, path="renamed.sh"), says("resolved"), "inconclusive", "unconfirmed", "open"),
     ],
 )
@@ -176,6 +179,41 @@ def test_a_batch_answers_only_for_the_findings_it_received(pr):
     )
     assert sorted(seen) == [False] * (len(seen) - 1) + [True] and len(seen) > 1 and out["coverage"] == "partial"
     assert out["prior_states"] == ["unconfirmed"] and pr.rows() == [("A1", "open")]
+
+
+@pytest.mark.parametrize(
+    "other,state,stored",
+    [([], "unconfirmed", "open"), (says("nonsense"), "unconfirmed", "open"), (says("resolved"), "resolved", "resolved")],
+)
+def test_each_batch_that_received_a_finding_must_answer(pr, other, state, stored):
+    """GitHub can show one file in several hunks, and each batch can hold only some of them."""
+    pr.review(FIRST, [BLOCKER])
+    hunks = "".join(
+        f"@@ -{start},0 +{start},60 @@\n" + "".join(f"+wait_{n}(account, order)\n" for n in range(start, start + 60))
+        for start in (1, 201)
+    )
+    answers = [says("resolved"), other]
+    asked = []
+
+    def model(prompt, _stage0):
+        if "review:prior" not in prompt:
+            return {"coverage": "complete", "findings": []}
+        asked.append(prompt)
+        return {"coverage": "complete", "findings": [], "prior_findings": answers[min(len(asked), 2) - 1]}
+
+    out = execute_pr_review(
+        mem=Memory(pr.conn), repo="org/api", pr={"number": 5, "head": {"sha": "e" * 40}},
+        diff="diff --git a/pay.sh b/pay.sh\n" + hunks, checks=[], reviewer_prompt="", adapter=None,
+        engines={"llm": FnEngine(model, name="llm")}, layers_config=AgentConfig().review_layers,
+        diff_limit=1800, max_batches=4,
+    )
+    assert len(asked) == 2 and out["prior_states"] == [state] and pr.rows() == [("A1", stored)]
+
+
+def test_a_batch_cannot_answer_for_a_finding_that_no_batch_received():
+    raw = [*says("resolved", "A9"), "text", {"status": "resolved"}]
+    assert batch_answers(raw, frozenset({"A1"})) == [{"id": "A1", "status": "kept"}]
+    assert batch_answers(None, frozenset()) == []
 
 
 def test_a_tool_citation_is_not_followed(pr):
