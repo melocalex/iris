@@ -321,6 +321,16 @@ def test_configuration(tmp_path):
         linters.check_linters((LinterConfig("mine", command=("bin/mine",), files=("*",)),))
 
 
+def test_preflight_command_checks_the_linters_first(tmp_path, monkeypatch):
+    from agents.iris.__main__ import main
+
+    diff = tmp_path / "x.diff"
+    diff.write_text("diff --git a/a.sh b/a.sh\n@@ -0,0 +1 @@\n+echo 1\n")
+    monkeypatch.setenv("IRIS_LINTERS", "nope")
+    with pytest.raises(ValueError, match="Unknown linter 'nope'"):
+        main(["--config", str(tmp_path / "none.yml"), "--preflight", str(diff)])
+
+
 @pytest.mark.parametrize(
     "raw",
     [
