@@ -69,7 +69,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
 def _added_lines(diff_block: str) -> str:
     return "\n".join(
         line[1:]
-        for line in diff_block.splitlines()
+        for line in diff_block.split("\n")
         if line.startswith("+") and not line.startswith("+++")
     )
 
@@ -178,6 +178,8 @@ def analyze_pr(
             except Exception as exc:
                 gaps.append(f"{path}: contract or semantic analysis incomplete ({type(exc).__name__})")
         added = "\n".join(patch.lines[n] for n in sorted(patch.added)) if patch.lines else _added_lines(block)
+        # A lone CR ends a line in most languages, but not in the diff. Without this, a comment hides the code after it.
+        added = added.replace("\r", "\n")
         if not added.strip() and not (path.endswith(".py") and patch.removed_at and patch.lines):
             continue
 

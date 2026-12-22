@@ -103,7 +103,11 @@ class IncompleteTree(ValueError):
 def analyze_flow(path: str, source: str, patch: Patch):
     from tree_sitter import Parser
 
-    parser = Parser(language(LANGUAGES[Path(path).suffix.lower()]))
+    name = LANGUAGES[Path(path).suffix.lower()]
+    # Java and Kotlin end a comment at a lone CR. Their grammars do not, so the comment would hide code.
+    if name in ("java", "kotlin") and "\r" in source.replace("\r\n", "\n"):
+        raise IncompleteTree("semantic parse does not support a lone CR")
+    parser = Parser(language(name))
     tree = parser.parse(source.encode())
     if tree.root_node.has_error:
         node = tree.root_node
