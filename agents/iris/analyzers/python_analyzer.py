@@ -27,9 +27,9 @@ _FALLBACK_SHELL_TRUE_RE = re.compile(r"\bshell\s*=\s*True\b")
 _FALLBACK_EVAL_EXEC_RE = re.compile(r"(?<!\.)\b(?:eval|exec)\s*\(")
 _FALLBACK_WHILE_TRUE_RE = re.compile(r"^\s*while\s+True\s*:")
 _FALLBACK_LOOP_EXIT_RE = re.compile(r"\b(?:break|return|raise|sleep)\b")
-_FALLBACK_LOG_PII_RE = re.compile(
-    r"\b(?:logger|logging|log|print)\s*(?:\.\s*(?:info|warn|warning|error|debug|exception|critical))?\s*\([^\n]*"
-    r"\b(?:password|passwd|secret|api_key|token|pan|card_number|cvv|ssn|cpf|cnpj|pin_block|authorization)\b",
+# Matches the call only. One pattern for the call and the identifier takes quadratic time on a long line.
+_FALLBACK_LOG_CALL_RE = re.compile(
+    r"\b(?:logger|logging|log|print)\s*(?:\.\s*(?:info|warn|warning|error|debug|exception|critical)\s*)?\(",
     re.I,
 )
 
@@ -50,7 +50,7 @@ def _mask_strings_and_comments_stateful(source: str) -> list[str]:
     """Stateful fallback masker when `tokenize` hits an unterminated string/triple-quote."""
     lines: list[str] = []
     triple: str | None = None
-    for raw in source.splitlines():
+    for raw in source.split("\n"):
         out: list[str] = []
         i, n = 0, len(raw)
         quote: str | None = None
@@ -90,8 +90,11 @@ def _mask_strings_and_comments_stateful(source: str) -> list[str]:
 
 
 def _code_only_lines(source: str) -> list[str]:
-    """Return per-line source with comments, strings, and multiline docstrings blanked out."""
-    lines = source.splitlines()
+    """Return per-line source with comments, strings, and multiline docstrings blanked out.
+
+    `splitlines()` also splits at form feeds and Unicode separators. Python does not, so the line numbers would move.
+    """
+    lines = source.split("\n")
     masked = [list(ln) for ln in lines]
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
@@ -131,7 +134,7 @@ def _parse_python_snippet(path: str, source: str) -> tuple[ast.Module, str, int]
     # Mixed-indentation hunks concatenated together: normalize each non-empty line to 4 spaces inside `if True:`.
     normalized = "if True:\n" + "\n".join(
         f"    {ln.lstrip()}" if ln.strip() else ""
-        for ln in source.splitlines()
+        for ln in source.split("\n")
     )
     try:
         return ast.parse(normalized, filename=path), normalized, 1
@@ -193,7 +196,8 @@ def _fallback_regex_scan(path: str, source: str) -> list[dict[str, object]]:
                 "end_line": lineno,
                 "message": "Possible unbounded `while True:` loop (AST parse fell back to line scan; verify exit/backoff).",
             })
-        if _FALLBACK_LOG_PII_RE.search(code):
+        log_call = _FALLBACK_LOG_CALL_RE.search(code)
+        if log_call and _PII_NAME_RE.search(code, log_call.end()):
             findings.append({
                 "severity": "blocker",
                 "category": "security",
