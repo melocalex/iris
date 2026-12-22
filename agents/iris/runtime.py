@@ -98,6 +98,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
             return
         metrics.inc("iris_comment_requests_total", counts["requests"])
         metrics.inc("iris_releases_total", counts["releases"])
+        metrics.inc("iris_dismissals_total", counts["dismissals"])
 
     prompt = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
     failures = []

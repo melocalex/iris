@@ -1,4 +1,6 @@
-"""Local operator feedback. Never learn suppression decisions from PR or model text."""
+"""Feedback on model advice. A trusted person decides: the operator here, or a login in `release_logins` that
+answers a finding on the PR (`watcher/conversation.py`). Never learn a decision from the PR author or a model.
+"""
 
 import argparse
 from contextlib import closing
@@ -10,8 +12,14 @@ from core import db
 from core.review.diff import parse_patches
 
 
-def apply_feedback(conn, repo, review, diff):
-    """Hide exact repeats for display only. Keep the original gate and full audit record."""
+def apply_feedback(conn, repo, review, diff, pr_number=None):
+    """Hide repeats for display only. Keep the original gate and full audit record.
+
+    On the PR of the decision, a repeat is advice of the same category about the same quoted line: a model
+    seldom uses the same words twice. The line must be the only one with that text among the added lines of the
+    file, and a dismissed `suggestion` does not hide a `fix`.
+    Everywhere else the claim and the lines around it must be equal too.
+    """
     patches = parse_patches(diff)
     visible, fingerprints = [], {}
     for finding in review.findings:
@@ -27,14 +35,32 @@ def apply_feedback(conn, repo, review, diff):
             key = json.dumps([repo, finding.path, finding.category, finding.severity, finding.claim, context])
             digest = hashlib.sha256(key.encode()).hexdigest()
             fingerprints[id(finding)] = digest
+            text = patch.lines[finding.line].strip()
+            unique = finding.evidence.strip() == text and [patch.lines[n].strip() for n in patch.added].count(text) == 1
             if conn.execute(
                 "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
                 "WHERE f.digest=? AND r.repo=? AND r.status='false_positive' AND f.expires_at > datetime('now') LIMIT 1",
                 (digest, repo),
+            ).fetchone() or unique and conn.execute(
+                "SELECT 1 FROM finding_feedback AS f JOIN review_findings AS r ON f.finding_id=r.id "
+                "WHERE r.repo=? AND r.pr_number=? AND r.path=? AND r.category=? AND r.evidence=? AND r.severity IN (?, 'fix') "
+                "AND r.status='false_positive' AND f.expires_at > datetime('now') LIMIT 1",
+                (repo, pr_number, finding.path, finding.category, finding.evidence, finding.severity),
             ).fetchone():
                 continue
         visible.append(finding)
     return visible, fingerprints
+
+
+def find_at(conn, repo, pr_number, sha, path, line):
+    """The finding at this place, when it is the only one there and can receive feedback. Otherwise None."""
+    rows = conn.execute(
+        "SELECT f.finding_id FROM review_findings AS r LEFT JOIN finding_feedback AS f ON f.finding_id=r.id "
+        "WHERE r.repo=? AND r.pr_number=? AND r.head_sha=? AND r.path=? AND r.line=? "
+        "AND r.status IN ('open','false_positive') LIMIT 2",
+        (repo, pr_number, sha, path, line),
+    ).fetchall()
+    return rows[0][0] if len(rows) == 1 else None
 
 
 def decide(conn, finding_id, restore=False):
