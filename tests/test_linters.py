@@ -347,6 +347,8 @@ def test_rules_file_of_the_operator(tmp_path, monkeypatch):
         ("api.dockerfile", True), ("Containerfile", True), ("Dockerfile.dockerignore", False),
         ("a/Dockerfile.dockerignore", False), ("docs/Dockerfiles.md", False), ("NotADockerfile", False),
         ("Dockerfile.dotnet", True), ("a/Dockerfile.docs", True), ("Dockerfile.d", True),
+        ("Dockerfile.d/README.md", False), ("a/Dockerfile.templates/b/notes.txt", False), ("Dockerfile/a.txt", False),
+        ("Dockerfile.d/Dockerfile", True), ("a/Dockerfile.d/Dockerfile.prod", True),
     ],
 )
 def test_names_of_docker_files(path, read):

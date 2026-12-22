@@ -40,10 +40,7 @@ _CODE = (
     *_SCRIPTS, "*.py", "*.go", "*.java", "*.kt", "*.kts", "*.scala", "*.rb", "*.php", "*.cs", "*.rs", "*.swift",
     "*.c", "*.h", "*.cc", "*.cpp", "*.hpp", "*.sh", "*.bash",
 )
-_DOCKERFILES = (
-    "Dockerfile", "*/Dockerfile", "Dockerfile.*", "*/Dockerfile.*", "*.dockerfile", "*.Dockerfile",
-    "Containerfile", "*/Containerfile",
-)
+_DOCKERFILES = ("Dockerfile", "Dockerfile.*", "*.dockerfile", "*.Dockerfile", "Containerfile")
 CONFIG = "{config}"  # in a command: the path of the settings that the operator wrote
 
 
@@ -124,8 +121,10 @@ class Tool:
     settings: tuple[str, ...] = ()  # files that `files` matches, but that can change what the tool does
     start_above: bool = False  # True when the tool reads only files below the directory where it starts
     skip: str = ""  # end of the names that `files` matches, but that are not for this tool
+    by_name: bool = False  # True when `files` matches the file name only. In a path, `*` also matches `/`.
 
     def reads(self, path: str) -> bool:
+        path = PurePosixPath(path).name if self.by_name else path
         return any(fnmatchcase(path, p) for p in self.files) and not (self.skip and path.endswith(self.skip))
 
 
@@ -159,6 +158,7 @@ TOOLS = {
     ),
     "hadolint": Tool(
         ("hadolint", "--no-fail", "-f", "sarif"), _DOCKERFILES, unparsed="DL1000:", skip=".dockerignore",
+        by_name=True,
     ),
     "semgrep": Tool(
         (
