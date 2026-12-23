@@ -30,7 +30,7 @@ def run_watch_sweep(
     review_drafts: bool = False,
     review_post_merge: bool = True,
     collect_comments: Callable[[str, list[dict[str, Any]], conversation.LastReviews], Any] | None = None,
-    may_start: Callable[[], bool] | None = None,
+    may_start: Callable[[str, int], bool] | None = None,
     **runner_kwargs: Any,
 ) -> list[dict[str, Any]]:
     """Run one parallel watcher cycle across `repos`, isolating SQLite connections per worker thread."""
@@ -126,7 +126,7 @@ def run_watch_sweep(
                     Memory(wconn), receipt, shield.disarm_title(str(pr.get("title") or ""))
                 )
                 return {**receipt, "status_recovered": True, "approval_prompt": prompt}
-            if may_start is not None and not may_start():
+            if may_start is not None and not may_start(repo, num):
                 return None  # Nothing is stored or posted, so a later sweep starts this review.
             diff = get_diff(repo, num)
             if verify_head:
