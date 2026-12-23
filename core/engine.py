@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from . import brake, config, secrets, shield
 from .llm_adapters import (
@@ -61,6 +61,7 @@ class TurnState:
 DEFAULT_EXTERNAL_TOOLS = frozenset({
     "get_pr_diff",
     "get_pr",
+    "get_pr_reviews",
     "get_issue",
     "list_prs",
     "get_pr_commits",
@@ -260,13 +261,14 @@ def run_turn(
     on_step_limit: Callable[[TurnState], str] | None = None,
     final_instruction: str = "",
     brake_caps: brake.BrakeCaps = brake.BrakeCaps(),
+    history: Sequence[dict[str, Any]] = (),
 ) -> str:
     """Execute a bounded tool-calling turn with native wire formats, Shield gating, and spend accounting.
 
     With `final_instruction`, the last step sends that text and forbids tool calls, so the turn ends with an answer.
     """
     full_system = f"{system_prompt}\n\n{shield.fence_rule(turn.nonce)}"
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
+    messages: list[dict[str, Any]] = [*history, {"role": "user", "content": user_message}]
     tool_defs = [
         {
             "name": spec.name,

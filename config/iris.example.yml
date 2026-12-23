@@ -37,6 +37,7 @@ llm:
   data_collection: deny       # Always 'deny' in prod
 
 scheduler_transport: "off"  # set slack with the slack extra
+chat_transport: "off"       # telegram = a private chat with the IDs in operator_ids (docs/integrations/telegram.md)
 
 review:
   cost_routing: false         # routine reviews may prefer a less expensive configured model
