@@ -60,6 +60,16 @@ def test_a_recent_merge_is_watched_only_with_post_merge(swept, hours, post_merge
     assert swept([row("org/api", 0, ago(hours)), row("org/empty", 0, None)], review_post_merge=post_merge)[0] == expected
 
 
+def test_a_repository_on_two_pages_is_swept_once(swept):
+    assert swept([row("org/api"), row("org/web"), row("org/api")])[0] == ["org/api", "org/web"]
+
+
+@pytest.mark.parametrize("name", ["org/..", "org/api/../../x", "https://example.com/x", ""])
+def test_a_wrong_name_from_github_reaches_no_path(swept, name):
+    with pytest.raises(ValueError, match="wrong repository name"):
+        swept([row(name)])
+
+
 def test_no_installed_repository_is_not_an_error(swept):
     assert swept([])[0] == []
 
