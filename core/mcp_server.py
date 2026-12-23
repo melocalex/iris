@@ -85,7 +85,7 @@ def handle_tool_call(
     """Dispatch a single MCP tool call (pure function for easy offline testing)."""
     env = os.environ if environ is None else environ
     if name == "read_pr":
-        return pull_reader.read_part(arguments, env)
+        return pull_reader.read_part(arguments)
     if name == "preflight_pr" and arguments.get("number") is not None:
         pull = pull_reader.refresh(arguments, env)
         stage0 = _stage0_of_pull(pull, arguments)
@@ -116,7 +116,7 @@ def handle_tool_call(
         stage0_source = "caller"
         raw, diff, pull = dict(arguments.get("review") or {}), arguments.get("diff"), None
         if arguments.get("number") is not None:
-            pull = pull_reader.current(arguments, env)
+            pull = pull_reader.current(arguments)
             stage0 = _stage0_of_pull(pull, arguments)
             alerts, truncated, touched, diff = stage0["alerts"], False, set(stage0["touched_files"]), pull.diff
             gaps, stage0_source = (*stage0["coverage_gaps"], *pull.unread()), "server"

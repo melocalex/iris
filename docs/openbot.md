@@ -22,7 +22,7 @@ Copying only `persona.md` into OpenBot would drop Stage 0 structural checks, non
 3. Configure your preferred model provider inside OpenBot (Anthropic, OpenRouter, local Ollama, etc.).
 4. Connect OpenBot's Discord / Telegram / Slack / GitHub channels directly — or run Iris's native transport adapters (`core/transports/`).
 5. To switch voices, point `openbot/persona.md` at `agents/iris/voices/spicy.md` instead of `default.md`.
-6. Set `IRIS_MCP_REPOS`, so that Iris can [read the changed files](#let-iris-read-the-changed-files).
+6. For a private repository only: set `IRIS_MCP_REPOS` and [the App variables](#let-iris-read-the-changed-files). A public repository needs no setting.
 
 After an update of Iris, restart the MCP server. If you copied `openbot/AGENTS.md` into the agent, copy it again.
 
@@ -44,7 +44,11 @@ A model cannot send a large diff in one call, and GitHub returns no diff for mor
 | A file with a secret name, for example `.env` | Coverage gap. Iris never hands it out. |
 | A diff above 20 MB | An error. Split the pull request. |
 
-- The repository must be in [`IRIS_MCP_REPOS`](#let-iris-read-the-changed-files).
+- A public repository needs no setting. Iris reads it without a credential, so she sees only what is public.
+- A private repository must be in [`IRIS_MCP_REPOS`](#let-iris-read-the-changed-files). Iris uses the credential of the
+  GitHub App only for a repository in this list.
+- GitHub answers 60 requests an hour for each address without a credential. `preflight_pr` uses two. If GitHub answers
+  403 or 429, wait, or put the repository in the list with the App variables.
 - The first call downloads two commits. For a repository of 500 MB, that took 49 seconds. If your host stops waiting,
   call `preflight_pr` again.
 - The parts belong to one commit. To read a new commit, call `preflight_pr` again.
@@ -64,16 +68,17 @@ A diff shows pieces of a file. Python cannot parse half of a function, so Stage 
 is then `inconclusive`. With `repo` and `number`, or with `repo` and `head_sha`, `preflight_pr` and `validate_review` read each changed file at the
 PR commit.
 
-Set these variables in the `env` of the MCP server:
+With `number`, a public repository needs no variable. For a private repository, and for each call with `head_sha`, set
+these variables in the `env` of the MCP server:
 
 | Variable | Value |
 | --- | --- |
-| `IRIS_MCP_REPOS` | The repositories that Iris can read, for example `your-org/api,your-org/web`. Empty means none. |
+| `IRIS_MCP_REPOS` | The repositories that Iris can read with your credential, for example `your-org/api,your-org/web`. Empty means none. |
 | `IRIS_CLONES_DIR` | The folder of the cache. The default is `store/clones`. The MCP server uses only the folder `_mcp` in it, so the watcher can use the same value. |
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` | Needed for a private repository. Iris asks GitHub for a token that can only read files. |
 
 - The server needs `git` and access to `github.com`. A public repository needs no credential.
-- The model names the repository, but the server accepts only a name in `IRIS_MCP_REPOS`.
+- The model names the repository. An injected PR can choose that name, so the credential works only for the list.
 - Stage 0 compares each file with the diff. A file that differs is a coverage gap.
 - `read_pr` returns the diff. The tools return no other text of a file. They run no code from the PR.
 - If a read fails, the review says so, and coverage is `partial`. The log of the MCP server gives the details.
@@ -91,5 +96,6 @@ Python never moves a note from one field to the other. A `diff` argument above 9
 **Known limits**
 
 - Without `number`, a model sends the diff. Iris cannot prove that it is the diff of the PR.
+- A model can ask for any public pull request, and each one uses disk space in the cache.
 - List only repositories that the users of the MCP host can read. `read_pr` gives them the diff of each PR there. The
   gap "source differs from diff" tells a caller if its lines match a file.

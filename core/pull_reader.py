@@ -2,8 +2,9 @@
 
 GitHub returns no diff for more than 300 files, and a host cannot send a large diff in one call. Here Iris makes the
 diff from git objects. The author of the PR controls the content, and a model writes the tool arguments:
-- The model names a repository from the operator's list and a PR number. GitHub names the commits. A base from the
-  model could make the diff smaller and hide a change.
+- The model names a repository and a PR number. The credential of the operator is only for a repository in the
+  operator's list. Iris reads any other one without a credential, so she sees only what is public.
+- GitHub names the commits. A base from the model could make the diff smaller and hide a change.
 - `Pull.read` holds the parts that this process handed out. A missing part makes coverage partial. No argument can
   add a part, and a new process or a new commit starts again. It does not prove that the model read the text.
 - Text that Iris does not hand out is a coverage gap: a file with a secret name, or a binary that is not media.
@@ -25,6 +26,7 @@ from .config import parse_list
 
 PART_CHARS = 32_000  # an MCP host can cut a long tool result, and JSON adds to the text
 MAX_OPEN = 8
+_REPO = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9._-]+")
 CUT = " [this line continues in the next piece]"
 _MEDIA = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".icns", ".tif", ".tiff", ".psd",
@@ -113,26 +115,30 @@ def _whole(value: Any) -> int:
     return int(value) if type(value) in (int, float) and value == value // 1 else 0
 
 
-def _key(arguments: dict[str, Any], env: Any) -> tuple[str, int]:
-    repo, number = allowed(arguments.get("repo"), env), _whole(arguments.get("number"))
+def _key(arguments: dict[str, Any]) -> tuple[str, int]:
+    repo, number = arguments.get("repo"), _whole(arguments.get("number"))
+    if not isinstance(repo, str) or not _REPO.fullmatch(repo):
+        raise ValueError("repo is the owner/name of the repository")
     if number < 1:
         raise ValueError("number is the number of the pull request")
-    return repo, number
+    return repo.lower(), number
 
 
 def refresh(arguments: dict[str, Any], env: Any) -> Pull:
     """Ask GitHub for the commits of the PR. The parts that were read stay read while the commits are the same."""
-    repo, number = _key(arguments, env)
+    key = repo, number = _key(arguments)
+    listed = repo in (name.lower() for name in parse_list(env.get("IRIS_MCP_REPOS")))
     try:
-        client = app(env, pull_requests="read")
+        client = app(env, pull_requests="read") if listed else None
         data = _get(client, f"/repos/{repo}/pulls/{number}")
+        repo = str(data["base"]["repo"]["full_name"])
         head, body = str(data["head"]["sha"]), str(data.get("body") or "")
         tip = str(data["base"]["sha"])
         repo_reader.check_sha(head)
         repo_reader.check_sha(tip)
         # The second page has the merge base without the list of files.
         base = str(_get(client, f"/repos/{repo}/compare/{tip}...{head}?per_page=1&page=2")["merge_base_commit"]["sha"])
-        pull = _OPEN.get((repo, number))
+        pull = _OPEN.get(key)
         if pull is None or (pull.head, pull.base) != (head, base):
             open_commit(repo, base, client, env)
             pull = Pull(repo, number, head, base, body, open_commit(repo, head, client, env))
@@ -144,19 +150,21 @@ def refresh(arguments: dict[str, Any], env: Any) -> Pull:
         # An error of git or of the system can hold a local path.
         logging.getLogger("iris.mcp").warning("pull request: %s", secrets.redact(str(exc))[:300])
         code = re.search(r"HTTP (?:Error )?(\d{3})", str(exc))
+        if code and code[1] == "404" and not listed:
+            raise ValueError("GitHub shows no such public pull request, and the repository is not in IRIS_MCP_REPOS") from None
         reason = f"GitHub answered {code[1]}" if code else type(exc).__name__
         raise ValueError(f"Iris cannot read the pull request: {reason}") from None
     pull.body = body
-    _OPEN.pop((repo, number), None)
-    _OPEN[repo, number] = pull
+    _OPEN.pop(key, None)
+    _OPEN[key] = pull
     while len(_OPEN) > MAX_OPEN:
         del _OPEN[next(iter(_OPEN))]
     return pull
 
 
-def current(arguments: dict[str, Any], env: Any) -> Pull:
+def current(arguments: dict[str, Any]) -> Pull:
     """Return the PR that `refresh` opened. Its commit does not move while the host reads the parts."""
-    pull = _OPEN.get(_key(arguments, env))
+    pull = _OPEN.get(_key(arguments))
     if pull is None:
         raise ValueError("Call preflight_pr first, with this repo and number")
     if arguments.get("head_sha") and arguments["head_sha"] != pull.head:
@@ -164,8 +172,8 @@ def current(arguments: dict[str, Any], env: Any) -> Pull:
     return pull
 
 
-def read_part(arguments: dict[str, Any], env: Any) -> dict[str, Any]:
-    pull, part = current(arguments, env), _whole(arguments.get("part"))
+def read_part(arguments: dict[str, Any]) -> dict[str, Any]:
+    pull, part = current(arguments), _whole(arguments.get("part"))
     if not 1 <= part <= len(pull.parts):
         raise ValueError(f"part is a number from 1 to {len(pull.parts)}")
     nonce = shield.new_nonce()

@@ -173,7 +173,7 @@ The source option reads committed files from Git's object store. The CLI prints 
 <details>
 <summary><b>MCP and Python details</b></summary>
 
-Launch `iris-mcp` as a stdio server from your MCP client. List your repositories in `IRIS_MCP_REPOS`. With `repo` and `number`, Iris [reads a pull request of any size](docs/openbot.md#review-a-pull-request-of-any-size) herself and hands it to your agent in parts.
+Launch `iris-mcp` as a stdio server from your MCP client. With `repo` and `number`, Iris [reads a pull request of any size](docs/openbot.md#review-a-pull-request-of-any-size) herself and hands it to your agent in parts. A public repository needs no setting. List a private one in `IRIS_MCP_REPOS`.
 
 Without `number`, give `validate_review` the original diff, the PR text and the checks, so that Iris computes the fixed findings again. Without them, she depends on what the caller reports. Also pass `repo` and `head_sha`, so that Iris [reads the changed files](docs/openbot.md#let-iris-read-the-changed-files). The MCP tools do not run the linters.
 

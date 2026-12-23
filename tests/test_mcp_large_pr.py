@@ -54,11 +54,12 @@ def pull(tmp_path, monkeypatch):
 
         def github(self, app, path):
             self.asked.append(path)
+            self.clients.append(app)
             if "/compare/" in path:
                 assert path.startswith(f"/repos/org/api/compare/{self.base}...{self.head}?")
                 return {"merge_base_commit": {"sha": self.base}}
             assert path == "/repos/org/api/pulls/7"
-            return {"head": {"sha": self.head}, "base": {"sha": self.base}, "body": self.body}
+            return {"head": {"sha": self.head}, "base": {"sha": self.base, "repo": {"full_name": "org/api"}}, "body": self.body}
 
         def call(self, tool, **arguments):
             arguments = {"repo": "org/api", "number": 7, **arguments}
@@ -72,7 +73,7 @@ def pull(tmp_path, monkeypatch):
             return self.call("validate_review", review={**CLEAN, **review})
 
     fake = Pull()
-    fake.asked = []
+    fake.asked, fake.clients = [], []
     monkeypatch.setattr(pull_reader, "_get", fake.github)
     return fake
 
@@ -165,9 +166,13 @@ def test_a_blocker_needs_a_line_of_the_real_diff(pull):
 @pytest.mark.parametrize(
     "change,reason",
     [
-        ({"repo": "org/other"}, "not in IRIS_MCP_REPOS"),
-        ({"repo": "../org/api"}, "not in IRIS_MCP_REPOS"),
-        ({"repo": ""}, "not in IRIS_MCP_REPOS"),
+        ({"repo": "../org/api"}, "owner/name"),
+        ({"repo": "org/.."}, "owner/name"),
+        ({"repo": "org/api?x=1"}, "owner/name"),
+        ({"repo": "org/api\n"}, "owner/name"),
+        ({"repo": "https://example.org/org/api"}, "owner/name"),
+        ({"repo": ["org/api"]}, "owner/name"),
+        ({"repo": ""}, "owner/name"),
         ({"number": 0}, "number of the pull request"),
         ({"number": True}, "number of the pull request"),
         ({"number": 7.5}, "number of the pull request"),
@@ -175,12 +180,57 @@ def test_a_blocker_needs_a_line_of_the_real_diff(pull):
         ({"number": "7?x=../.."}, "number of the pull request"),
     ],
 )
-def test_the_operator_decides_what_can_be_read(pull, change, reason):
+def test_a_wrong_name_or_number_asks_github_nothing(pull, change, reason):
     pull.commit(many(3))
     for tool in ("preflight_pr", "read_pr", "validate_review"):
         with pytest.raises(ValueError, match=reason):
             pull.call(tool, part=1, review=CLEAN, **change)
     assert pull.asked == []
+
+
+APP = {"GITHUB_APP_ID": "7", "GITHUB_APP_INSTALLATION_ID": "8", "GITHUB_APP_PRIVATE_KEY_PATH": "app.pem"}
+
+
+@pytest.mark.parametrize("env", [{}, APP, {"IRIS_MCP_REPOS": "org/other", **APP}])
+def test_a_public_repository_needs_no_setting(pull, monkeypatch, env):
+    """Iris reads it without the credential of the operator, so she can only see what everybody can see."""
+    def app(*_, **__):
+        raise AssertionError("the credential is only for a repository in the list")
+
+    monkeypatch.setattr(github_app, "GitHubApp", app)
+    pull.commit(many(3))
+    pull.env = env
+    pull.read_all()
+    assert pull.review()["verdict"] == "clean" and set(pull.clients) == {None}
+
+
+@pytest.mark.parametrize("env", [{}, APP, {"IRIS_MCP_REPOS": "org/other", **APP}])
+def test_a_private_repository_must_be_in_the_list(pull, monkeypatch, env):
+    """An injected PR can name any repository. GitHub hides a private one from a request without a credential."""
+    def get(client, path):
+        assert client is None
+        raise RuntimeError("HTTP Error 404: Not Found")
+
+    def never(*_, **__):
+        raise AssertionError("no credential and no download")
+
+    monkeypatch.setattr(pull_reader, "_get", get)
+    monkeypatch.setattr(github_app, "GitHubApp", never)
+    monkeypatch.setattr(repo_reader, "open_commit", never)
+    pull.env = env
+    with pytest.raises(ValueError, match="no such public pull request, and the repository is not in IRIS_MCP_REPOS"):
+        pull.call("preflight_pr")
+    with pytest.raises(ValueError, match="Call preflight_pr first"):
+        pull.call("read_pr", part=1)
+
+
+def test_one_repository_has_one_name(pull):
+    """GitHub ignores the case of a name. A second name would download everything again."""
+    pull.commit(many(3))
+    pull.env = {}
+    pull.call("preflight_pr")
+    pull.call("read_pr", repo="ORG/API", part=1)
+    assert pull.review()["verdict"] == "clean" and list(pull_reader._OPEN) == [("org/api", 7)]
 
 
 def test_the_model_does_not_choose_the_commits(pull):
@@ -419,8 +469,7 @@ def test_the_token_can_only_read(pull, monkeypatch):
 
     monkeypatch.setattr(github_app, "GitHubApp", App)
     pull.commit(many(3))
-    app = {"GITHUB_APP_ID": "7", "GITHUB_APP_INSTALLATION_ID": "8", "GITHUB_APP_PRIVATE_KEY_PATH": "app.pem"}
-    pull.env = {**pull.env, **app}
+    pull.env = {**pull.env, **APP}
     assert "placeholder-value" not in str(pull.call("preflight_pr"))
     assert seen == [{"metadata": "read", "contents": "read", "pull_requests": "read"}]
 
@@ -429,7 +478,10 @@ def test_the_number_of_open_pull_requests_is_bounded(pull, monkeypatch):
     pull.commit(many(1))
     monkeypatch.setattr(
         pull_reader, "_get",
-        lambda app, path: {"merge_base_commit": {"sha": pull.base}, "head": {"sha": pull.head}, "base": {"sha": pull.base}},
+        lambda app, path: {
+            "merge_base_commit": {"sha": pull.base}, "head": {"sha": pull.head},
+            "base": {"sha": pull.base, "repo": {"full_name": "org/api"}},
+        },
     )
     for number in range(1, 12):
         pull.call("preflight_pr", number=number)
