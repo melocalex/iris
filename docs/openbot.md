@@ -40,7 +40,7 @@ A model cannot send a large diff in one call, and GitHub returns no diff for mor
 | --- | --- |
 | A part that nobody read | Coverage is `partial`. |
 | Images, fonts, audio and video | No text to read. The review gives their number. |
-| Another binary file, for example `.so` | Coverage gap |
+| Another binary file, for example `.so`, or a program with the name of an image | Coverage gap |
 | A file with a secret name, for example `.env` | Coverage gap. Iris never hands it out. |
 | A diff above 20 MB | An error. Split the pull request. |
 
@@ -56,7 +56,7 @@ A model cannot send a large diff in one call, and GitHub returns no diff for mor
 - Iris knows that a part left the MCP server. She cannot know that the model used it.
 - One process of the MCP server holds the record. If your host starts a server for each sub-agent, their parts do not
   count, and coverage is `partial`.
-- A binary file with the name of an image is not in the parts. The review gives only the number of these files.
+- Iris reads the name and the first bytes of an image, a font, audio or video. She does not look at the picture.
 
 ## Let Iris read the changed files
 

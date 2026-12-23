@@ -30,6 +30,11 @@ _MEDIA = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".icns", ".tif", ".tiff", ".psd",
     ".ttf", ".otf", ".woff", ".woff2", ".eot", ".mp3", ".ogg", ".wav", ".flac", ".m4a", ".mp4", ".mov", ".webm",
 )
+# The author picks the name, so the content must agree: PNG, JPEG, GIF, RIFF (WebP, AVI, WAV), icons, TIFF, PSD, fonts, audio.
+_MEDIA_START = (
+    b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF", b"BM", b"\0\0\1\0", b"icns", b"II*\0", b"MM\0*", b"8BPS",
+    b"\0\1\0\0", b"OTTO", b"wOFF", b"wOF2", b"ID3", b"\xff\xfb", b"\xff\xf3", b"OggS", b"fLaC", b"\x1aE\xdf\xa3",
+)
 _DATA = (".json", ".jsonl", ".geojson", ".csv", ".tsv", ".svg")
 
 
@@ -57,7 +62,7 @@ class Pull:
         return [f"{missing} of {len(self.parts)} parts of the diff {'was' if missing == 1 else 'were'} not read"]
 
     def remarks(self) -> list[str]:
-        return [f"{self.media} binary media files have no text to review"] if self.media else []
+        return [f"Images, fonts, audio and video have no text to review: {self.media}"] if self.media else []
 
 
 _OPEN: dict[tuple[str, int], Pull] = {}
@@ -130,7 +135,9 @@ def refresh(arguments: dict[str, Any], env: Any) -> Pull:
         pull = _OPEN.get((repo, number))
         if pull is None or (pull.head, pull.base) != (head, base):
             open_commit(repo, base, client, env)
-            pull = _plan(Pull(repo, number, head, base, body, open_commit(repo, head, client, env)))
+            pull = Pull(repo, number, head, base, body, open_commit(repo, head, client, env))
+            with pull.reader.batch():
+                _plan(pull)
     except Exception as exc:
         if type(exc) is ValueError:
             raise
@@ -171,7 +178,15 @@ def read_part(arguments: dict[str, Any], env: Any) -> dict[str, Any]:
     }
 
 
-def _plan(pull: Pull) -> Pull:
+def _is_media(reader: repo_reader.RepoReader, change: repo_reader.Change) -> bool:
+    if not all(name.lower().endswith(_MEDIA) for name in change.paths):
+        return False
+    start = reader.first_bytes(change.paths[-1])
+    # None: the PR deletes the file. MP4, MOV and AVIF have their type after a length of four bytes.
+    return start is None or start.startswith(_MEDIA_START) or start[4:8] == b"ftyp"
+
+
+def _plan(pull: Pull) -> None:
     """Sort the changed files into parts, gaps and media."""
     changes = pull.reader.changes(pull.base)
     pull.diff, pull.file_count = "".join(change.block for change in changes), len(changes)
@@ -181,7 +196,7 @@ def _plan(pull: Pull) -> Pull:
         if any(map(secrets.is_secret_path, change.paths)):
             withheld.append(path)
         elif "\nBinary files " in change.block and "\n@@ -" not in change.block:
-            if all(name.lower().endswith(_MEDIA) for name in change.paths):
+            if _is_media(pull.reader, change):
                 pull.media += 1
             else:
                 binary.append(path)
@@ -208,7 +223,6 @@ def _plan(pull: Pull) -> Pull:
             current_part += piece
     if current_part:
         pull.parts.append(current_part)
-    return pull
 
 
 def _split_file(block: str, limit: int) -> list[str]:

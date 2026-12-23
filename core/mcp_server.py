@@ -70,10 +70,11 @@ def _stage0(arguments: dict[str, Any], env: Any, *, files: list[str] | None = No
 
 def _stage0_of_pull(pull: pull_reader.Pull, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run Stage 0 on the whole diff that Iris read. The diff and the description of the caller are not used."""
-    result = analyze_pr(
-        pull.diff, body=pull.body, checks=list(arguments.get("checks") or []),
-        load_source=pull.reader.source, diff_limit=len(pull.diff),
-    )
+    with pull.reader.batch():
+        result = analyze_pr(
+            pull.diff, body=pull.body, checks=list(arguments.get("checks") or []),
+            load_source=pull.reader.source, diff_limit=len(pull.diff),
+        )
     result["coverage_gaps"].extend(pull.gaps)
     return result
 
@@ -88,15 +89,22 @@ def handle_tool_call(
     if name == "preflight_pr" and arguments.get("number") is not None:
         pull = pull_reader.refresh(arguments, env)
         stage0 = _stage0_of_pull(pull, arguments)
+        nonce = shield.new_nonce()
+        # An alert and a gap can hold a file name or a piece of code, and the author of the PR writes both.
+        found = json.dumps(
+            {"alerts": stage0["alerts"][:MAX_ALERTS_SHOWN], "coverage_gaps": stage0["coverage_gaps"]}, ensure_ascii=False
+        )
+        source = shield.Provenance("github:alerts", True, ref=f"{pull.repo}#{pull.number}")
         return {
             "head_sha": pull.head,
             "parts": len(pull.parts),
             "file_count": pull.file_count,
             "media_files": pull.media,
-            "coverage_gaps": stage0["coverage_gaps"],
+            "gap_count": len(stage0["coverage_gaps"]),
             "alert_count": stage0["alert_count"],
             "has_blockers": stage0["has_blockers"],
-            "alerts": stage0["alerts"][:MAX_ALERTS_SHOWN],
+            "rule": shield.fence_rule(nonce),
+            "stage0": shield.fence(found, nonce, provenance=source),
         }
     if name == "preflight_pr":
         return _stage0(arguments, env, files=list(arguments.get("files") or []))

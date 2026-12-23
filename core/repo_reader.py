@@ -13,6 +13,9 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,6 +103,7 @@ class RepoReader:
         self.git_dir = git_dir
         self.sha = sha
         self._files: dict[str, tuple[str, int]] = {}  # path -> (blob id, size)
+        self._batch: subprocess.Popen[bytes] | None = None
         for record in _git(git_dir, "ls-tree", "-r", "-z", "--long", sha, timeout=60).split(b"\0"):
             meta, _, name = record.partition(b"\t")
             fields = meta.split()
@@ -112,6 +116,41 @@ class RepoReader:
             if not secrets.is_secret_path(path):
                 self._files[path] = (fields[2].decode("ascii"), int(fields[3]))
 
+    @contextmanager
+    def batch(self, timeout: int = 120) -> Iterator[None]:
+        """Read all files of this block with one git process. One process for each file is slow for a large PR."""
+        proc = subprocess.Popen(
+            ["git", "-C", str(self.git_dir), "cat-file", "--batch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env(),
+        )
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        self._batch = proc
+        try:
+            yield
+        finally:
+            self._batch = None
+            timer.cancel()
+            proc.kill()
+            proc.communicate()
+
+    def _blob(self, blob: str, size: int, keep: int) -> bytes:
+        """Return the first `keep` bytes of one blob."""
+        if self._batch is None:
+            return _git(self.git_dir, "cat-file", "blob", blob)[:keep]
+        assert self._batch.stdin is not None and self._batch.stdout is not None
+        self._batch.stdin.write(f"{blob}\n".encode())
+        self._batch.stdin.flush()
+        if self._batch.stdout.readline() != f"{blob} blob {size}\n".encode():
+            raise RuntimeError("git cat-file failed")
+        raw = self._batch.stdout.read(min(keep, size))
+        left = size + 1 - len(raw)  # git writes a newline after the content
+        while left and (skipped := self._batch.stdout.read(min(left, 1_000_000))):
+            left -= len(skipped)
+        if left:
+            raise RuntimeError("git cat-file stopped")
+        return raw
+
     def _is_dir(self, path: str) -> bool:
         return any(name.startswith(f"{path}/") for name in self._files)
 
@@ -122,10 +161,14 @@ class RepoReader:
         blob, size = entry
         if size > MAX_FILE_BYTES:
             raise ValueError(f"File is too large to read ({size} bytes)")
-        raw = _git(self.git_dir, "cat-file", "blob", blob)
+        raw = self._blob(blob, size, MAX_FILE_BYTES)
         if b"\0" in raw:
             raise ValueError("File is binary")
         return raw
+
+    def first_bytes(self, path: str) -> bytes | None:
+        """Return the start of one file of any size, or None when this commit has no such file."""
+        return self._blob(*self._files[path], 16) if path in self._files else None
 
     def source(self, path: str) -> str:
         """Return one whole text file for Stage 0, decoded like `GitHubApp.get_source`."""
