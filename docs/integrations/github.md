@@ -30,6 +30,7 @@ Install the App on a repository, and the watcher reviews its pull requests. A ch
 
 - The person who installs the App chooses the repositories. An injected pull request cannot add one.
 - One Iris covers one installation, so one account or organization (`GITHUB_APP_INSTALLATION_ID`).
+- The `ocr` layer and the Claude Code CLI need a [local clone](../production.md) of each repository. Without it, their part of the review fails. The `llm` layer needs no clone.
 - Each new repository can cost model calls. `budget.day_usd` limits the native calls of a day.
 - This is for the service (`iris --run`). For an MCP host, see [the OpenBot guide](../openbot.md).
 
