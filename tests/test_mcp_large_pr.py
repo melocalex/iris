@@ -502,13 +502,13 @@ def test_the_host_is_told_how_to_read_a_pull_request():
 LOGS = "def show(password):\n    print(password, 'placeholder-value')\n"
 
 
-@pytest.mark.parametrize("path", ["secrets/keys.py", "app/secrets/log.py"])
+@pytest.mark.parametrize("path", ["secrets/keys.py", "app/secrets/log.py", "secrets/my keys.py", "secrets/chavé.py", 'secrets/a"b.py'])
 def test_an_alert_does_not_show_the_text_of_a_secret_file(pull, path):
     pull.commit({path: LOGS, "src/b.py": "x = 2\n"})
     start = pull.call("preflight_pr")
     out = pull.review()
     assert start["has_blockers"] and out["verdict"] == "blocker"  # the name does not hide the problem
-    assert path in start["stage0"] and pull_reader.HIDDEN in out["markdown"]
+    assert json.dumps(path, ensure_ascii=False) in start["stage0"] and pull_reader.HIDDEN in out["markdown"]
     for answer in (start, out):
         assert "placeholder-value" not in str(answer) and "`password`" not in str(answer)
 
