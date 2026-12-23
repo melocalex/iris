@@ -37,6 +37,7 @@
 - The new tool `read_pr` hands out the diff in parts. Python records them. A part that nobody read makes coverage `partial`.
 - **Behavior change:** `preflight_pr` no longer requires `diff`.
 - **Action needed:** restart the MCP server, and copy `openbot/AGENTS.md` again if your host holds a copy. For a private repository, the GitHub App needs read access to pull requests.
+- **Behavior change:** with `number`, a public repository needs no entry in `IRIS_MCP_REPOS`. Iris reads it without a credential. The list is now for private repositories, and the credential of the GitHub App works only for them.
 - Linters: a pull request with more than 300 changed files is no longer a coverage gap when no linter is configured.
 ### Complete coverage over MCP ([guide](docs/openbot.md#let-iris-read-the-changed-files))
 - `preflight_pr` and `validate_review` accept `repo` and `head_sha`, and read the changed files at that commit. Before, a Python change inside a function was often a coverage gap, so the verdict was `inconclusive`. The operator lists the repositories in `IRIS_MCP_REPOS`.
