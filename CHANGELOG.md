@@ -38,6 +38,7 @@
 - `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
 ### Large pull requests in the service ([guide](docs/production.md#large-pull-requests-and-delivery-recovery))
 - `iris --run` reviews a pull request above 300 files or 20,000 lines. GitHub makes no diff for it, so Iris makes the diff from the two commits. Before, each sweep failed for that pull request.
+- **Behavior change:** when `budget.day_usd` is used up, the watcher waits for the next day. Before, it posted an `inconclusive` review on each open pull request. New metric: `iris_review_budget_waits_total`.
 - A hunk above `review.diff_limit` no longer cancels the plan for the batches. The planner cuts it between its lines.
 ### Pull requests of any size over MCP ([guide](docs/openbot.md#review-a-pull-request-of-any-size))
 - `preflight_pr` and `validate_review` accept `repo` and `number`. Iris reads the commits from GitHub and makes the diff from git. Before, a pull request above 96,000 characters was always `inconclusive`, and GitHub returns no diff for more than 300 files.

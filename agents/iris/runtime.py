@@ -7,6 +7,7 @@ import time
 
 from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
+from core.memory import Memory
 from core.transports.slack import SlackAdapter
 from core.webhook import start_webhook_server
 from .analyzers.linters import check_linters
@@ -108,6 +109,13 @@ def watch_once(cfg, path, github, engines, metrics, rules):
         # The diff from git has every file. GitHub can pair the renames in another way, so its count can differ.
         return None if (repo, number) in from_git else current.get("changed_files")
 
+    def within_budget():
+        with closing(db.connect(path)) as conn:
+            if Memory(conn).spend_today_usd() < cfg.budget.day_usd:
+                return True
+        metrics.inc("iris_review_budget_waits_total")
+        return False
+
     def publish(repo, number, sha, event, body, comments):
         verify(repo, number, sha)
         github.post_review(repo, number, commit_id=sha, event=event, body=body, comments=comments)
@@ -153,6 +161,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 review_post_merge=cfg.review_post_merge,
                 get_diff=get_diff,
                 get_checks=github.get_checks,
+                may_start=within_budget if "llm" in cfg.review_layers.layers else None,
                 verify_head=verify,
                 load_source=github.get_source,
                 open_repo=open_repo if cfg.repo_context else None,

@@ -13,10 +13,11 @@ from agents.iris import runtime
 from agents.iris.review_engines import LLMEngine
 from agents.iris.watcher.batches import plan_batches
 from core import db, repo_reader
-from core.config import AgentConfig
+from core.config import AgentConfig, BudgetConfig
 from core.health import MetricsRegistry
 from core.llm_adapters import FakeAdapter
 from core.llm_types import ModelResponse
+from core.memory import Memory
 
 REFUSED = "GitHub API HTTP 406: Sorry, the diff exceeded the maximum number of files (300)."
 OK = ModelResponse(text='{"coverage":"complete","findings":[]}')
@@ -92,7 +93,8 @@ def service(tmp_path, monkeypatch):
             cfg = AgentConfig(watched_repos=("org/api",), **settings)
             runtime.watch_once(cfg, tmp_path / "db", self, {"llm": LLMEngine(self.adapter)}, MetricsRegistry(), None)
             with closing(db.connect(tmp_path / "db")) as conn:
-                return json.loads(conn.execute("SELECT payload FROM events WHERE kind = 'pr_reviewed'").fetchone()[0])
+                row = conn.execute("SELECT payload FROM events WHERE kind = 'pr_reviewed'").fetchone()
+            return row and json.loads(row[0])
 
     fake = Service()
     fake.opened, fake.posted = [], []
@@ -142,6 +144,16 @@ def test_another_error_is_still_an_error(service, error):
     with pytest.raises(RuntimeError, match="Watcher failed for org/api"):
         service.sweep()
     assert service.opened == [] and service.posted == []
+
+
+def test_a_day_without_budget_posts_nothing(service, tmp_path):
+    """Before, each open pull request got an `inconclusive` review that nobody could use."""
+    with closing(db.connect(tmp_path / "db")) as conn:
+        Memory(conn).record_usage(origin="watcher", provider="p", model="m", cost_usd=5.0)
+    for _ in range(4):
+        assert service.sweep() is None
+    assert service.posted == [] and service.opened == [] and service.adapter.recorded_messages == []
+    assert service.sweep(budget=BudgetConfig(day_usd=50.0))["verdict"] == "clean" and len(service.posted) == 1
 
 
 def test_a_large_hunk_is_cut_between_lines():
