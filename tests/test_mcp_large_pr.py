@@ -497,3 +497,91 @@ def test_the_host_is_told_how_to_read_a_pull_request():
     for tool in ("preflight_pr", "validate_review"):
         assert "number" in tools[tool]["properties"]
     assert "read_pr" in (root / "openbot/AGENTS.md").read_text(encoding="utf-8")
+
+
+LOGS = "def show(password):\n    print(password, 'placeholder-value')\n"
+
+
+@pytest.mark.parametrize("path", ["secrets/keys.py", "app/secrets/log.py"])
+def test_an_alert_does_not_show_the_text_of_a_secret_file(pull, path):
+    pull.commit({path: LOGS, "src/b.py": "x = 2\n"})
+    start = pull.call("preflight_pr")
+    out = pull.review()
+    assert start["has_blockers"] and out["verdict"] == "blocker"  # the name does not hide the problem
+    assert path in start["stage0"] and pull_reader.HIDDEN in out["markdown"]
+    for answer in (start, out):
+        assert "placeholder-value" not in str(answer) and "`password`" not in str(answer)
+
+
+def test_a_renamed_secret_file_stays_hidden(pull):
+    """The new name looks normal. The text is still from the file with the secret name."""
+    pull.commit({"secrets/keys.py": "# one\n# two\n# three\n# four\n# five\n# six\n" * 4})
+    pull.base = pull.head
+    git(pull.root, "mv", "secrets/keys.py", "src_log.py")
+    pull.commit({"src_log.py": "# one\n# two\n# three\n# four\n# five\n# six\n" * 4 + LOGS})
+    start = pull.call("preflight_pr")
+    assert start["file_count"] == 1 and start["has_blockers"]
+    assert "`password`" not in str(start) + str(pull.review())
+
+
+def test_an_alert_on_another_file_keeps_its_text(pull):
+    pull.commit({"src/log.py": LOGS, ".env": "KEY=placeholder-value\n"})
+    assert "`password`" in pull.call("preflight_pr")["stage0"]
+
+
+@pytest.mark.parametrize("files", [{}, {"src/b.py": "x = 2\n"}])
+def test_no_answer_confirms_a_guess_of_a_secret(pull, files):
+    """`files` empty: the PR has only the secret file, so there is no text to compare a quote with."""
+    pull.commit({".env": "KEY=placeholder-value\n", **files})
+    pull.read_all()
+    answers = []
+    for guess in ("KEY=placeholder-value", "KEY=another-value"):
+        finding = {
+            "id": "A1", "severity": "blocker", "category": "integrity", "claim": "It breaks.",
+            "path": ".env", "line": 1, "evidence": guess,
+        }
+        answers.append(str(pull.review(findings=[finding])).replace(guess, "GUESS"))
+    assert answers[0] == answers[1] and "'verdict': 'blocker'" not in answers[0]
+
+
+def test_a_quote_of_another_file_still_counts(pull):
+    pull.commit({".env": "KEY=placeholder-value\n", "src/b.py": "x = 2\n"})
+    pull.read_all()
+    finding = {
+        "id": "A1", "severity": "blocker", "category": "integrity", "claim": "It breaks.",
+        "path": "src/b.py", "line": 1, "evidence": "x = 2",
+    }
+    assert pull.review(findings=[finding])["verdict"] == "blocker"
+
+
+@pytest.mark.parametrize("tool", ["preflight_pr", "validate_review"])
+@pytest.mark.parametrize("wrong", [{}, {"pr_number": 7}, {"number": None}, {"diff": ""}, {"head_sha": "a" * 40, "body": "x"}])
+def test_a_call_without_a_pull_request_is_an_error(pull, tool, wrong):
+    with pytest.raises(ValueError, match="Pass repo and number, or the whole diff"):
+        mcp_server.handle_tool_call(tool, {"repo": "org/api", "review": CLEAN, **wrong}, environ=pull.env)
+    assert pull.asked == []
+
+
+def commit_raw_name(pull, name, data):
+    """Some systems refuse a file name that is not UTF-8, so write it to the index only."""
+    command = ["git", "-C", str(pull.root)]
+    blob = subprocess.run([*command, "hash-object", "-w", "--stdin"], input=data, capture_output=True, check=True).stdout.strip()
+    subprocess.run([*command, "update-index", "-z", "--index-info"], input=b"100644 " + blob + b"\t" + name + b"\0", check=True)
+    git(pull.root, "commit", "-qm", "raw name")
+    pull.head = git(pull.root, "rev-parse", "HEAD")
+
+
+def test_a_name_that_is_not_utf8_does_not_make_a_program_an_image(pull):
+    commit_raw_name(pull, b"\xff.png", b"\x7fELF\0\0")
+    start = pull.call("preflight_pr")
+    assert start["media_files"] == 0 and "binary, so there is no text to read" in start["stage0"]
+
+
+@pytest.mark.parametrize("name", [None, "", "org/..", "org/api/../../x", "https://example.com/x"])
+def test_a_wrong_name_from_github_reaches_no_path(pull, monkeypatch, name):
+    pull.commit(many(1))
+    answer = {"head": {"sha": pull.head}, "base": {"sha": pull.base, "repo": {"full_name": name}}}
+    monkeypatch.setattr(pull_reader, "_get", lambda app, path: pull.asked.append(path) or answer)
+    with pytest.raises(ValueError, match="cannot read the pull request"):
+        pull.call("preflight_pr")
+    assert pull.asked == ["/repos/org/api/pulls/7"] and not Path("store").exists()

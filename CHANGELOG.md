@@ -37,6 +37,9 @@
 - The new tool `read_pr` hands out the diff in parts. Python records them. A part that nobody read makes coverage `partial`.
 - **Behavior change:** `preflight_pr` no longer requires `diff`.
 - **Action needed:** restart the MCP server, and copy `openbot/AGENTS.md` again if your host holds a copy. For a private repository, the GitHub App needs read access to pull requests.
+- MCP, security: a Stage 0 alert no longer shows the text of a file with a secret name, for example `secrets/keys.py`. `validate_review` no longer tells if a quote from such a file is right. Stage 0 still checks the file, so its blockers stay.
+- MCP: `preflight_pr` without `number` and without `diff` is now an error. Before, a wrong argument name gave an empty result with no alert. `validate_review` with `repo` has the same rule. Before, it gave `clean`.
+- MCP: a binary file is no longer counted as an image when its name is not UTF-8.
 - **Behavior change:** with `number`, a public repository needs no entry in `IRIS_MCP_REPOS`. Iris reads it without a credential. The list is now for private repositories, and the credential of the GitHub App works only for them.
 - Linters: a pull request with more than 300 changed files is no longer a coverage gap when no linter is configured.
 ### Complete coverage over MCP ([guide](docs/openbot.md#let-iris-read-the-changed-files))
