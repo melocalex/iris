@@ -166,14 +166,16 @@ The source option reads committed files from Git's object store. The CLI prints 
 | Way | You need | You get |
 | --- | --- | --- |
 | **Command line** | Git and Python | A JSON report of a diff, also in your CI |
-| **MCP server** | An MCP host | `preflight_pr` and `validate_review` as tools of your agent |
+| **MCP server** | An MCP host | Reviews of PRs of any size, as tools of your agent |
 | **GitHub reviewer** | A GitHub App, and a model for full reviews | Reviews, comments and a commit status on each PR |
 | **Python** | An import | The same checks in your own program |
 
 <details>
 <summary><b>MCP and Python details</b></summary>
 
-Launch `iris-mcp` as a stdio server from your MCP client. Give `validate_review` the original diff, the PR text and the checks, so that Iris computes the fixed findings again. Without them, she depends on what the caller reports. Also pass `repo` and `head_sha`, and list the repository in `IRIS_MCP_REPOS`, so that Iris [reads the changed files](docs/openbot.md#let-iris-read-the-changed-files). The MCP tools do not run the linters.
+Launch `iris-mcp` as a stdio server from your MCP client. List your repositories in `IRIS_MCP_REPOS`. With `repo` and `number`, Iris [reads a pull request of any size](docs/openbot.md#review-a-pull-request-of-any-size) herself and hands it to your agent in parts.
+
+Without `number`, give `validate_review` the original diff, the PR text and the checks, so that Iris computes the fixed findings again. Without them, she depends on what the caller reports. Also pass `repo` and `head_sha`, so that Iris [reads the changed files](docs/openbot.md#let-iris-read-the-changed-files). The MCP tools do not run the linters.
 
 The same function runs behind the command line and the GitHub reviewer:
 

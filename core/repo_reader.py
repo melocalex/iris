@@ -13,6 +13,10 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import claude_cli, secrets
@@ -24,6 +28,7 @@ MAX_READ_CHARS = 20_000
 MAX_DIR_ENTRIES = 200
 MAX_MATCHES = 50
 MAX_LINE_CHARS = 240
+MAX_DIFF_BYTES = 20_000_000
 _MAX_GREP_BYTES = 1_000_000
 _SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -85,11 +90,20 @@ def open_commit(git_dir: Path, remote: str, sha: str, *, token: str = "") -> Rep
     return RepoReader(git_dir, sha)
 
 
+@dataclass(frozen=True)
+class Change:
+    """One changed file: its old and new name as git stores them, and its block of the diff."""
+
+    paths: tuple[str, ...]
+    block: str
+
+
 class RepoReader:
     def __init__(self, git_dir: Path, sha: str) -> None:
         self.git_dir = git_dir
         self.sha = sha
         self._files: dict[str, tuple[str, int]] = {}  # path -> (blob id, size)
+        self._batch: subprocess.Popen[bytes] | None = None
         for record in _git(git_dir, "ls-tree", "-r", "-z", "--long", sha, timeout=60).split(b"\0"):
             meta, _, name = record.partition(b"\t")
             fields = meta.split()
@@ -102,6 +116,41 @@ class RepoReader:
             if not secrets.is_secret_path(path):
                 self._files[path] = (fields[2].decode("ascii"), int(fields[3]))
 
+    @contextmanager
+    def batch(self, timeout: int = 120) -> Iterator[None]:
+        """Read all files of this block with one git process. One process for each file is slow for a large PR."""
+        proc = subprocess.Popen(
+            ["git", "-C", str(self.git_dir), "cat-file", "--batch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_env(),
+        )
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        self._batch = proc
+        try:
+            yield
+        finally:
+            self._batch = None
+            timer.cancel()
+            proc.kill()
+            proc.communicate()
+
+    def _blob(self, blob: str, size: int, keep: int) -> bytes:
+        """Return the first `keep` bytes of one blob."""
+        if self._batch is None:
+            return _git(self.git_dir, "cat-file", "blob", blob)[:keep]
+        assert self._batch.stdin is not None and self._batch.stdout is not None
+        self._batch.stdin.write(f"{blob}\n".encode())
+        self._batch.stdin.flush()
+        if self._batch.stdout.readline() != f"{blob} blob {size}\n".encode():
+            raise RuntimeError("git cat-file failed")
+        raw = self._batch.stdout.read(min(keep, size))
+        left = size + 1 - len(raw)  # git writes a newline after the content
+        while left and (skipped := self._batch.stdout.read(min(left, 1_000_000))):
+            left -= len(skipped)
+        if left:
+            raise RuntimeError("git cat-file stopped")
+        return raw
+
     def _is_dir(self, path: str) -> bool:
         return any(name.startswith(f"{path}/") for name in self._files)
 
@@ -112,10 +161,14 @@ class RepoReader:
         blob, size = entry
         if size > MAX_FILE_BYTES:
             raise ValueError(f"File is too large to read ({size} bytes)")
-        raw = _git(self.git_dir, "cat-file", "blob", blob)
+        raw = self._blob(blob, size, MAX_FILE_BYTES)
         if b"\0" in raw:
             raise ValueError("File is binary")
         return raw
+
+    def first_bytes(self, path: str) -> bytes | None:
+        """Return the start of one file of any size, or None when this commit has no such file."""
+        return self._blob(*self._files[path], 16) if path in self._files else None
 
     def source(self, path: str) -> str:
         """Return one whole text file for Stage 0, decoded like `GitHubApp.get_source`."""
@@ -136,6 +189,37 @@ class RepoReader:
                 break
             shown.append(text)
         return "\n".join([f"[lines {first}-{last} of {len(lines)}]", *shown])
+
+    def changes(self, base: str) -> list[Change]:
+        """Return the diff from commit `base`, one entry for each changed file. `base` must be in the cache.
+
+        The cache has no working tree, so a `.gitattributes` file of the PR cannot turn a source file into a binary.
+        """
+        check_sha(base)
+        names = self._diff(base, "--name-status", "-z").split(b"\0")[:-1]
+        blocks = re.split(r"(?m)^(?=diff --git )", self._diff(base, "--patch").decode("utf-8", "replace"))[1:]
+        out, at, used = [], 0, 0
+        while at < len(names):
+            status, count = names[at][:1], 2 if names[at][:1] in b"RC" else 1
+            paths = tuple(name.decode("utf-8", "replace") for name in names[at + 1:at + 1 + count])
+            size = 2 if status == b"T" else 1  # a file that becomes a symlink: one block deletes, one adds
+            out.append(Change(paths, "".join(blocks[used:used + size])))
+            at, used = at + 1 + count, used + size
+        if used != len(blocks):
+            raise RuntimeError("The diff does not match its list of files")
+        return out
+
+    def _diff(self, base: str, *options: str) -> bytes:
+        command = [
+            "git", "-C", str(self.git_dir), "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames",
+            *options, base, self.sha, "--",
+        ]
+        raw, code = bounded_output(command, env=_env(), limit=MAX_DIFF_BYTES, timeout=60)
+        if len(raw) > MAX_DIFF_BYTES:
+            raise ValueError(f"The diff is larger than {MAX_DIFF_BYTES} bytes")
+        if code != 0:
+            raise RuntimeError("git diff failed")
+        return raw
 
     def list_dir(self, path: str = "") -> str:
         """Return the direct children of one directory. Directories end with a slash."""

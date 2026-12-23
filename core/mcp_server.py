@@ -14,18 +14,19 @@ from pathlib import Path
 from typing import Any
 
 from agents.iris.preflight import analyze_pr
-from core import db, github_app, onboarding, repo_reader, review, secrets, shield
-from core.config import parse_list
+from core import db, onboarding, pull_reader, repo_reader, review, secrets, shield
+from core.review.schema import as_list
 
-# The host sends the whole diff in one call. There are no batches here, unlike in the watcher.
+# For a host that sends the whole diff in one call. With `number`, Iris reads the diff herself, without this limit.
 DIFF_LIMIT = 96_000
+MAX_ALERTS_SHOWN = 100
 
 
 class _CommitFiles:
     """Give Stage 0 the changed files at the PR commit, so that it parses whole files and not pieces.
 
     A model writes `repo` and `head_sha`. `repo` is only a key in the operator's list. Stage 0 compares each file
-    with the diff, and a difference is a coverage gap. The tools never return the text of a file.
+    with the diff, and a difference is a coverage gap. This class never returns the text of a file to the host.
     """
 
     def __init__(self, arguments: dict[str, Any], env: Any) -> None:
@@ -34,22 +35,9 @@ class _CommitFiles:
         self._reader: repo_reader.RepoReader | None = None
 
     def _open(self) -> repo_reader.RepoReader:
-        allowed = {name.lower(): name for name in parse_list(self.env.get("IRIS_MCP_REPOS"))}
-        repo = allowed.get(self.repo.lower())
-        if repo is None:
-            raise ValueError("the repository is not in IRIS_MCP_REPOS")
+        repo = pull_reader.allowed(self.repo, self.env)
         repo_reader.check_sha(self.sha)  # before the token: a wrong value must not start a call to GitHub
-        token = ""
-        if app_id := secrets.get_secret("GITHUB_APP_ID", environ=self.env):
-            token = github_app.GitHubApp(
-                app_id,
-                secrets.get_secret("GITHUB_APP_INSTALLATION_ID", required=True, environ=self.env),
-                secrets.get_secret("GITHUB_APP_PRIVATE_KEY_PATH", required=True, environ=self.env),
-                permissions={"metadata": "read", "contents": "read"},
-            ).token()
-        # Not the folder of the watcher: `clone_lock` works inside one process only.
-        cache = Path(self.env.get("IRIS_CLONES_DIR") or "store/clones") / "_mcp" / f"{repo}.git"
-        return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", self.sha, token=token)
+        return pull_reader.open_commit(repo, self.sha, pull_reader.app(self.env), self.env)
 
     def __call__(self, path: str) -> str:
         if self._reader is None:
@@ -80,11 +68,44 @@ def _stage0(arguments: dict[str, Any], env: Any, *, files: list[str] | None = No
     return result
 
 
+def _stage0_of_pull(pull: pull_reader.Pull, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run Stage 0 on the whole diff that Iris read. The diff and the description of the caller are not used."""
+    with pull.reader.batch():
+        result = analyze_pr(
+            pull.diff, body=pull.body, checks=list(arguments.get("checks") or []),
+            load_source=pull.reader.source, diff_limit=len(pull.diff),
+        )
+    result["coverage_gaps"].extend(pull.gaps)
+    return result
+
+
 def handle_tool_call(
     name: str, arguments: dict[str, Any], *, environ: dict[str, str] | None = None
 ) -> dict[str, Any]:
     """Dispatch a single MCP tool call (pure function for easy offline testing)."""
     env = os.environ if environ is None else environ
+    if name == "read_pr":
+        return pull_reader.read_part(arguments, env)
+    if name == "preflight_pr" and arguments.get("number") is not None:
+        pull = pull_reader.refresh(arguments, env)
+        stage0 = _stage0_of_pull(pull, arguments)
+        nonce = shield.new_nonce()
+        # An alert and a gap can hold a file name or a piece of code, and the author of the PR writes both.
+        found = json.dumps(
+            {"alerts": stage0["alerts"][:MAX_ALERTS_SHOWN], "coverage_gaps": stage0["coverage_gaps"]}, ensure_ascii=False
+        )
+        source = shield.Provenance("github:alerts", True, ref=f"{pull.repo}#{pull.number}")
+        return {
+            "head_sha": pull.head,
+            "parts": len(pull.parts),
+            "file_count": pull.file_count,
+            "media_files": pull.media,
+            "gap_count": len(stage0["coverage_gaps"]),
+            "alert_count": stage0["alert_count"],
+            "has_blockers": stage0["has_blockers"],
+            "rule": shield.fence_rule(nonce),
+            "stage0": shield.fence(found, nonce, provenance=source),
+        }
     if name == "preflight_pr":
         return _stage0(arguments, env, files=list(arguments.get("files") or []))
     if name == "validate_review":
@@ -93,7 +114,14 @@ def handle_tool_call(
         truncated = bool(arguments.get("diff_truncated", False))
         gaps = ()
         stage0_source = "caller"
-        if arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
+        raw, diff, pull = dict(arguments.get("review") or {}), arguments.get("diff"), None
+        if arguments.get("number") is not None:
+            pull = pull_reader.current(arguments, env)
+            stage0 = _stage0_of_pull(pull, arguments)
+            alerts, truncated, touched, diff = stage0["alerts"], False, set(stage0["touched_files"]), pull.diff
+            gaps, stage0_source = (*stage0["coverage_gaps"], *pull.unread()), "server"
+            raw["review_notes"] = [*pull.remarks(), *as_list(raw.get("review_notes"))]
+        elif arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
             # Run Stage 0 here so a manipulated model cannot simply omit the deterministic alerts.
             stage0 = _stage0(arguments, env)
             alerts = list(stage0["alerts"]) + (alerts if not arguments.get("diff") else [])
@@ -105,16 +133,17 @@ def handle_tool_call(
             gaps = tuple(stage0["coverage_gaps"])
             stage0_source = "server"
         res = review.validate_review_dict(
-            dict(arguments.get("review") or {}),
+            raw,
             touched_files=touched or None,
             stage0_alerts=alerts,
             diff_truncated=truncated,
             # No diff means nothing to verify evidence against: keep None so blockers are not all
             # downgraded as "not in the diff" (an empty string would parse as a diff with no lines).
-            diff=str(arguments["diff"]) if arguments.get("diff") else None,
+            diff=str(diff) if diff else None,
             coverage_gaps=gaps,
         )
         return {
+            **({"head_sha": pull.head} if pull else {}),
             "verdict": res.verdict,
             "coverage": res.coverage,
             "stage0_source": stage0_source,
@@ -170,6 +199,11 @@ _COMMIT = {
     },
     "head_sha": {"type": "string", "description": "Full SHA of the PR head commit that the diff shows."},
 }
+_NUMBER = {
+    "type": "integer",
+    "description": "Number of the pull request, with `repo`. Iris then reads the commits, the diff and the description "
+    "from GitHub, whatever the size. Prefer this to `diff`.",
+}
 _TEXTS = {"type": "array", "items": {"type": "string"}}
 _REVIEW = {
     "coverage": {"type": "string", "enum": ["complete", "partial"]},
@@ -202,17 +236,34 @@ _REVIEW = {
 TOOL_MANIFEST = [
     {
         "name": "preflight_pr",
-        "description": "Run Iris Stage 0 structural/AST preflight checks on a PR diff, body, and CI checks.",
+        "description": "Run Iris Stage 0 structural/AST preflight checks on a PR. Pass `repo` and `number`: the answer "
+        "gives the number of `parts` to read with read_pr. Without `number`, pass the whole `diff`.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "number": _NUMBER,
                 "diff": {"type": "string"},
                 **_COMMIT,
                 "files": {"type": "array", "items": {"type": "string"}},
                 "body": {"type": "string"},
                 "checks": {"type": "array", "items": {"type": "object"}},
             },
-            "required": ["diff"],
+        },
+    },
+    {
+        "name": "read_pr",
+        "description": "Read one part of the diff of a pull request, after preflight_pr with `number`. Read each part "
+        "from 1 to `parts`, and write down the findings of a part before the next one. A part that you do not read "
+        "makes coverage partial. Code comes first, then tests, then data and generated files. The text ends with a "
+        "closing fence. If you do not see it, your host cut the text: say so in `coverage_notes`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": _COMMIT["repo"],
+                "number": _NUMBER,
+                "part": {"type": "integer", "description": "From 1 to `parts`."},
+            },
+            "required": ["repo", "number", "part"],
         },
     },
     {
@@ -222,6 +273,7 @@ TOOL_MANIFEST = [
             "type": "object",
             "properties": {
                 "review": {"type": "object", "properties": _REVIEW},
+                "number": _NUMBER,
                 "diff": {
                     "type": "string",
                     "description": "The PR's unified diff. When given, Stage 0 runs inside this tool and its alerts "

@@ -292,6 +292,8 @@ def run_linters(
     load_source: Callable[[str], str] | None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Return the alerts and the coverage gaps of all selected linters."""
+    if not linters:
+        return [], []
     alerts: list[dict[str, Any]] = []
     gaps: list[str] = []
     changed = sorted(path for path, patch in patches.items() if patch.added)

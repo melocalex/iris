@@ -32,6 +32,12 @@
 - New metric: `iris_preferences_total`.
 ### Walkthrough ([guide](docs/pull-request-reviews.md#walkthrough))
 - `review.walkthrough` (off by default): each review ends with a closed section that explains the change file by file. It never changes the verdict.
+### Pull requests of any size over MCP ([guide](docs/openbot.md#review-a-pull-request-of-any-size))
+- `preflight_pr` and `validate_review` accept `repo` and `number`. Iris reads the commits from GitHub and makes the diff from git. Before, a pull request above 96,000 characters was always `inconclusive`, and GitHub returns no diff for more than 300 files.
+- The new tool `read_pr` hands out the diff in parts. Python records them. A part that nobody read makes coverage `partial`.
+- **Behavior change:** `preflight_pr` no longer requires `diff`.
+- **Action needed:** restart the MCP server, and copy `openbot/AGENTS.md` again if your host holds a copy. For a private repository, the GitHub App needs read access to pull requests.
+- Linters: a pull request with more than 300 changed files is no longer a coverage gap when no linter is configured.
 ### Complete coverage over MCP ([guide](docs/openbot.md#let-iris-read-the-changed-files))
 - `preflight_pr` and `validate_review` accept `repo` and `head_sha`, and read the changed files at that commit. Before, a Python change inside a function was often a coverage gap, so the verdict was `inconclusive`. The operator lists the repositories in `IRIS_MCP_REPOS`.
 - The MCP tools accept a diff of up to 96,000 characters. The limit was 12,000.
