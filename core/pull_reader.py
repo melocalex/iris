@@ -8,6 +8,8 @@ diff from git objects. The author of the PR controls the content, and a model wr
 - `Pull.read` holds the parts that this process handed out. A missing part makes coverage partial. No argument can
   add a part, and a new process or a new commit starts again. It does not prove that the model read the text.
 - Text that Iris does not hand out is a coverage gap: a file with a secret name, or a binary that is not media.
+- Stage 0 also reads a file with a secret name, so that a name cannot hide a blocker. No answer shows its text, and
+  no answer tells if a quote of it is right.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from agents.iris.preflight import path_rank
 
 from . import github_app, repo_reader, secrets, shield
 from .config import parse_list
+from .review.diff import git_path
 
 PART_CHARS = 32_000  # an MCP host can cut a long tool result, and JSON adds to the text
 MAX_OPEN = 8
@@ -37,6 +40,7 @@ _MEDIA_START = (
     b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF", b"BM", b"\0\0\1\0", b"icns", b"II*\0", b"MM\0*", b"8BPS",
     b"\0\1\0\0", b"OTTO", b"wOFF", b"wOF2", b"ID3", b"\xff\xfb", b"\xff\xf3", b"OggS", b"fLaC", b"\x1aE\xdf\xa3",
 )
+HIDDEN = "Stage 0 found a problem here. The name of the file is typical for secrets, so the text is not shown."
 _DATA = (".json", ".jsonl", ".geojson", ".csv", ".tsv", ".svg")
 
 
@@ -50,7 +54,9 @@ class Pull:
     base: str
     body: str
     reader: repo_reader.RepoReader
-    diff: str = ""
+    diff: str = ""  # only for Stage 0: it has the files with a secret name
+    evidence: str = ""  # the diff without these files: a quote is compared with this text
+    named: set[str] = field(default_factory=set)  # the files in `evidence`, as Stage 0 reads their names
     file_count: int = 0
     media: int = 0
     parts: list[str] = field(default_factory=list)
@@ -62,6 +68,15 @@ class Pull:
         if not missing:
             return []
         return [f"{missing} of {len(self.parts)} parts of the diff {'was' if missing == 1 else 'were'} not read"]
+
+    def hide(self, alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep each alert, but its text only for a file that Iris can show. An alert can quote the code."""
+        kept = ("severity", "category", "path", "line", "file_line")
+        return [
+            alert if alert.get("path") is None or alert["path"] in self.named
+            else {**{key: alert[key] for key in kept if key in alert}, "message": HIDDEN}
+            for alert in alerts
+        ]
 
     def remarks(self) -> list[str]:
         return [f"Images, fonts, audio and video have no text to review: {self.media}"] if self.media else []
@@ -132,6 +147,8 @@ def refresh(arguments: dict[str, Any], env: Any) -> Pull:
         client = app(env, pull_requests="read") if listed else None
         data = _get(client, f"/repos/{repo}/pulls/{number}")
         repo = str(data["base"]["repo"]["full_name"])
+        if not _REPO.fullmatch(repo):  # it becomes a URL and a path
+            raise RuntimeError("GitHub returned a wrong repository name")
         head, body = str(data["head"]["sha"]), str(data.get("body") or "")
         tip = str(data["base"]["sha"])
         repo_reader.check_sha(head)
@@ -190,20 +207,31 @@ def _is_media(reader: repo_reader.RepoReader, change: repo_reader.Change) -> boo
     if not all(name.lower().endswith(_MEDIA) for name in change.paths):
         return False
     start = reader.first_bytes(change.paths[-1])
-    # None: the PR deletes the file. MP4, MOV and AVIF have their type after a length of four bytes.
-    return start is None or start.startswith(_MEDIA_START) or start[4:8] == b"ftyp"
+    if start is None:  # deleted, or a name that is not UTF-8: the reader does not know such a file
+        return "\ndeleted file mode " in change.block
+    # MP4, MOV and AVIF have their type after a length of four bytes.
+    return start.startswith(_MEDIA_START) or start[4:8] == b"ftyp"
+
+
+def _names(block: str) -> set[str | None]:
+    """The names that Stage 0 reads in a block. For an odd name, for example `a b/c`, it is not the real name."""
+    return {git_path(line) for line in block.split("\n") if line.startswith("diff --git ")}
 
 
 def _plan(pull: Pull) -> None:
     """Sort the changed files into parts, gaps and media."""
     changes = pull.reader.changes(pull.base)
     pull.diff, pull.file_count = "".join(change.block for change in changes), len(changes)
-    shown, withheld, binary, long = [], [], [], []
+    shown, withheld, binary, long, evidence, secret = [], [], [], [], [], set()
     for change in changes:
         path = change.paths[-1]
         if any(map(secrets.is_secret_path, change.paths)):
             withheld.append(path)
-        elif "\nBinary files " in change.block and "\n@@ -" not in change.block:
+            secret.update(_names(change.block))
+            continue
+        evidence.append(change.block)
+        pull.named.update(_names(change.block))
+        if "\nBinary files " in change.block and "\n@@ -" not in change.block:
             if _is_media(pull.reader, change):
                 pull.media += 1
             else:
@@ -212,6 +240,8 @@ def _plan(pull: Pull) -> None:
             long.append(path)
         else:
             shown.append(change)
+    pull.evidence = "".join(evidence)
+    pull.named -= secret
     for paths, reason in (
         (withheld, "not handed out, because the name is typical for secrets"),
         (binary, "binary, so there is no text to read"),
