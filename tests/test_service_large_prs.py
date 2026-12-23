@@ -18,6 +18,7 @@ from core.health import MetricsRegistry
 from core.llm_adapters import FakeAdapter
 from core.llm_types import ModelResponse
 from core.memory import Memory
+from core.review_config import LayerOverride, ReviewLayersConfig
 
 REFUSED = "GitHub API HTTP 406: Sorry, the diff exceeded the maximum number of files (300)."
 OK = ModelResponse(text='{"coverage":"complete","findings":[]}')
@@ -154,6 +155,29 @@ def test_a_day_without_budget_posts_nothing(service, tmp_path):
         assert service.sweep() is None
     assert service.posted == [] and service.opened == [] and service.adapter.recorded_messages == []
     assert service.sweep(budget=BudgetConfig(day_usd=50.0))["verdict"] == "clean" and len(service.posted) == 1
+
+
+@pytest.mark.parametrize(
+    ("layers", "overrides", "waits", "reads_files"),
+    [
+        (("llm",), [LayerOverride(repo="org/api", layers=())], False, True),  # this repository uses no model
+        ((), [LayerOverride(repo="org/api", layers=("llm",))], True, False),  # only this repository uses one
+        (("llm",), [LayerOverride(paths=("app/*",), layers=())], False, True),
+        (("llm",), [LayerOverride(paths=("app/mod_*",), layers=())], True, True),  # one file is outside
+        ((), [LayerOverride(paths=("app/*",), layers=("llm",))], True, True),
+        (("llm",), [LayerOverride(repo="org/web", paths=("app/*",), layers=())], True, False),
+        # The first override wins, so nothing reads the files for the second one.
+        ((), [LayerOverride(repo="org/api", layers=("llm",)), LayerOverride(paths=("app/*",), layers=())], True, False),
+    ],
+)
+def test_a_day_without_budget_follows_the_layers_of_the_pull_request(
+    service, tmp_path, layers, overrides, waits, reads_files
+):
+    with closing(db.connect(tmp_path / "db")) as conn:
+        Memory(conn).record_usage(origin="watcher", provider="p", model="m", cost_usd=5.0)
+    service.sweep(review_layers=ReviewLayersConfig(layers=layers, overrides=tuple(overrides)))
+    assert len(service.posted) == (0 if waits else 1) and bool(service.opened) == reads_files
+    assert service.adapter.recorded_messages == []
 
 
 def test_a_large_hunk_is_cut_between_lines():

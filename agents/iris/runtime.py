@@ -1,12 +1,14 @@
 """Opt-in daemon integrations. No external writes unless explicitly enabled."""
 
 from contextlib import closing
+from fnmatch import fnmatchcase
 from pathlib import Path
 import time
 
 from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp, is_repo_name
 from core.memory import Memory
+from core.review.diff import parse_patches
 from core.transports.slack import SlackAdapter
 from core.webhook import start_webhook_server
 from . import chat
@@ -15,6 +17,7 @@ from .review_engines import LLMEngine, build_engines
 from .status import STATUS_CONTEXT
 from .watcher import WatchSweepError, run_watch_sweep
 from .watcher.conversation import collect
+from .watcher.layers import plan_layers
 from .watcher.usage import MeteredAdapter
 from .watcher.routing import configured_router
 
@@ -109,10 +112,15 @@ def watch_once(cfg, path, github, engines, metrics, rules):
         # The diff from git has every file. GitHub can pair the renames in another way, so its count can differ.
         return None if (repo, number) in from_git else current.get("changed_files")
 
-    def within_budget():
+    def may_start(repo, number):
         with closing(db.connect(path)) as conn:
             if Memory(conn).spend_today_usd() < cfg.budget.day_usd:
                 return True
+        # Only an override with paths needs the files. A pull request that waits is seen again in each sweep.
+        paths = next((ov.paths for ov in cfg.review_layers.overrides if fnmatchcase(repo, ov.repo)), ())
+        files = list(parse_patches(get_diff(repo, number))) if paths else []
+        if "llm" not in plan_layers(cfg.review_layers, repo=repo, touched_files=files, risk_reasons=[]).layers:
+            return True
         metrics.inc("iris_review_budget_waits_total")
         return False
 
@@ -161,7 +169,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 review_post_merge=cfg.review_post_merge,
                 get_diff=get_diff,
                 get_checks=github.get_checks,
-                may_start=within_budget if "llm" in cfg.review_layers.layers else None,
+                may_start=may_start,
                 verify_head=verify,
                 load_source=github.get_source,
                 open_repo=open_repo if cfg.repo_context else None,
