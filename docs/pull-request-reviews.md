@@ -121,7 +121,7 @@ later commits of the PR for 30 days, also when the model uses other words. Iris 
 
 A login in `release_logins` can write `@iris release <sha>: <reason>` when `review.post_status` is on. The commit
 status becomes green. Iris stores the login and the reason, and closes the open blockers of the PR.
-See the [release rules](integrations/github.md#3-emergency-release-command).
+See the [release rules](integrations/github.md#4-emergency-release-command).
 The next commit gets a normal review. A blocker that is still in the code can come back.
 
 ## Team preferences

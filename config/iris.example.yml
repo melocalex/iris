@@ -3,9 +3,8 @@ env: dev                      # dev | staging | prod (prod enforces fail-closed 
 language: auto                # auto = match user/repo language | en | pt-BR | es | ...
 voice: default                # default (calm, sharp) | spicy (opt-in witty)
 org: your-github-org
-watched_repos:
-  - your-github-org/your-api
-  - your-github-org/your-web
+# watched_repos:              # without this list: every repository where the GitHub App is installed
+#   - your-github-org/your-api
 default_base_branch: main
 safe_link_hosts:
   - github.com

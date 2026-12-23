@@ -18,6 +18,10 @@ from .watcher.usage import MeteredAdapter
 from .watcher.routing import configured_router
 
 
+def _is_repo(name):
+    return bool(re.fullmatch(r"[\w.-]+/[\w.-]+", name)) and not {".", ".."} & set(name.split("/"))
+
+
 def validate_runtime(cfg):
     if cfg.scheduler_transport not in ("off", "slack"):
         raise ValueError("scheduler_transport must be off or slack")
@@ -38,10 +42,7 @@ def validate_runtime(cfg):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
         return
-    if not cfg.watched_repos or any(
-        not re.fullmatch(r"[\w.-]+/[\w.-]+", r) or any(part in (".", "..") for part in r.split("/"))
-        for r in cfg.watched_repos
-    ):
+    if not all(map(_is_repo, cfg.watched_repos)):
         raise ValueError("Set watched_repos to owner/repo names")
     if (cfg.post_status or cfg.post_reviews) and any(p.name == "fake" for p in cfg.llm.active_providers):
         raise ValueError("Fake providers cannot publish reviews or statuses")
@@ -62,6 +63,23 @@ def deliver_due(path, transport, metrics):
     metrics.inc("iris_scheduler_failed_total", failed)
     if failed:
         raise RuntimeError("Scheduled delivery failed")
+
+
+def watched_repos(cfg, github):
+    """Return the operator's list. Without a list, return each repository where the App is installed."""
+    if cfg.watched_repos:
+        return list(dict.fromkeys(cfg.watched_repos))
+    day_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86_400))
+    names = [
+        repo["full_name"]
+        for repo in github.list_installed_repos()
+        if not repo["archived"] and not repo["disabled"]
+        # The count has the open pull requests. A quiet repository costs no request to GitHub.
+        and (repo["open_issues_count"] or (cfg.review_post_merge and (repo["pushed_at"] or "") >= day_ago))
+    ]
+    if not all(map(_is_repo, names)):  # a name becomes a path and a URL
+        raise ValueError("GitHub returned a wrong repository name")
+    return list(dict.fromkeys(names))  # a new installation can move a repository to the next page
 
 
 def watch_once(cfg, path, github, engines, metrics, rules):
@@ -103,7 +121,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
 
     prompt = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
     failures = []
-    for repo in dict.fromkeys(cfg.watched_repos):
+    for repo in watched_repos(cfg, github):
         clone = Path(cfg.clones_dir) / repo if cfg.clones_dir else None
         error: Exception | None = None
         try:
@@ -167,7 +185,7 @@ def start_webhook(sup, cfg):
 
     def on_action(action):
         mentioned = f"@{cfg.slug}".lower() in action.get("body", "").lower()
-        if action["repo"].lower() in watched and (mentioned or action["kind"] != "pr_comment"):
+        if (not watched or action["repo"].lower() in watched) and (mentioned or action["kind"] != "pr_comment"):
             sup.metrics.inc("iris_webhook_wakes_total")
             sup.wake("watcher")
 
