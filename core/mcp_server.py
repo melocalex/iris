@@ -75,6 +75,7 @@ def _stage0_of_pull(pull: pull_reader.Pull, arguments: dict[str, Any]) -> dict[s
             pull.diff, body=pull.body, checks=list(arguments.get("checks") or []),
             load_source=pull.reader.source, diff_limit=len(pull.diff),
         )
+    result["alerts"] = pull.hide(result["alerts"])
     result["coverage_gaps"].extend(pull.gaps)
     return result
 
@@ -86,6 +87,10 @@ def handle_tool_call(
     env = os.environ if environ is None else environ
     if name == "read_pr":
         return pull_reader.read_part(arguments)
+    if arguments.get("number") is None and not arguments.get("diff"):
+        # A wrong argument name, for example `pr_number`, must not give the result of an empty PR.
+        if name == "preflight_pr" or (name == "validate_review" and arguments.get("repo")):
+            raise ValueError("Pass repo and number, or the whole diff")
     if name == "preflight_pr" and arguments.get("number") is not None:
         pull = pull_reader.refresh(arguments, env)
         stage0 = _stage0_of_pull(pull, arguments)
@@ -118,7 +123,7 @@ def handle_tool_call(
         if arguments.get("number") is not None:
             pull = pull_reader.current(arguments)
             stage0 = _stage0_of_pull(pull, arguments)
-            alerts, truncated, touched, diff = stage0["alerts"], False, set(stage0["touched_files"]), pull.diff
+            alerts, truncated, touched, diff = stage0["alerts"], False, set(stage0["touched_files"]), pull.evidence
             gaps, stage0_source = (*stage0["coverage_gaps"], *pull.unread()), "server"
             raw["review_notes"] = [*pull.remarks(), *as_list(raw.get("review_notes"))]
         elif arguments.get("diff") or arguments.get("body") or arguments.get("checks"):
@@ -139,7 +144,8 @@ def handle_tool_call(
             diff_truncated=truncated,
             # No diff means nothing to verify evidence against: keep None so blockers are not all
             # downgraded as "not in the diff" (an empty string would parse as a diff with no lines).
-            diff=str(diff) if diff else None,
+            # With a PR, an empty diff is right: Iris read it, and no quote can be in it.
+            diff=str(diff) if diff or pull else None,
             coverage_gaps=gaps,
         )
         return {
