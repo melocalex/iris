@@ -223,6 +223,26 @@ class Memory:
         keys = ("row_id", "id", "severity", "category", "path", "line", "claim", "evidence")
         return [dict(zip(keys, row)) for row in rows]
 
+    def pr_reviews(self, repo: str, pr_number: int) -> dict[str, Any]:
+        """The last reviews of one PR, new to old, and the findings that are still open, blockers first."""
+        rows = self.conn.execute(
+            "SELECT ts, payload FROM events WHERE kind = 'pr_reviewed' AND json_extract(payload, '$.repo') = ? "
+            "AND json_extract(payload, '$.pr_number') = ? ORDER BY rowid DESC LIMIT 5", (repo, pr_number),
+        ).fetchall()
+        reviews = [
+            {"time": ts, "commit": data.get("head_sha"), "verdict": data.get("verdict"), "coverage": data.get("coverage")}
+            for ts, data in ((ts, json.loads(raw)) for ts, raw in rows)
+        ]
+        # A finding without a quoted line is not followed, so it counts only for the last reviewed commit.
+        found = self.conn.execute(
+            "SELECT severity, category, path, line, claim FROM review_findings WHERE repo = ? AND pr_number = ? "
+            "AND status = 'open' AND hidden = 0 AND (evidence <> '' OR head_sha = ?) GROUP BY path, line, claim "
+            "ORDER BY severity = 'blocker' DESC, MAX(id) DESC LIMIT 50",
+            (repo, pr_number, reviews[0]["commit"] if reviews else ""),
+        ).fetchall()
+        keys = ("severity", "category", "path", "line", "claim")
+        return {"reviews": reviews, "open_findings": [dict(zip(keys, row)) for row in found]}
+
     def last_reported(self, repo: str, pr_number: int, *, limit: int = 1000) -> dict[tuple[str, str], int]:
         """How often the last review of a PR found each (path, claim) that is not followed up."""
         key = f"review:{repo}#{pr_number}"  # `review_key` in the watcher. `;` is the character after `:`.

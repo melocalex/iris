@@ -20,7 +20,7 @@ Copying only `persona.md` into OpenBot would drop Stage 0 structural checks, non
 1. Point OpenBot at the `openbot/` folder inside your Iris checkout (it reads `openbot/AGENTS.md` and `openbot/persona.md`).
 2. Register `openbot/mcp.json` in your OpenBot MCP configuration (adjust `cwd`/`PYTHONPATH` to the checkout path).
 3. Configure your preferred model provider inside OpenBot (Anthropic, OpenRouter, local Ollama, etc.).
-4. Connect OpenBot's Discord / Telegram / Slack / GitHub channels directly — or run Iris's native transport adapters (`core/transports/`).
+4. Connect OpenBot's Discord / Telegram / Slack / GitHub channels directly — or talk with the service of Iris on [Telegram](integrations/telegram.md).
 5. To switch voices, point `openbot/persona.md` at `agents/iris/voices/spicy.md` instead of `default.md`.
 6. For a private repository only: set `IRIS_MCP_REPOS` and [the App variables](#let-iris-read-the-changed-files). A public repository needs no setting.
 

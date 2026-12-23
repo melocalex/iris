@@ -11,6 +11,11 @@
 - **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
 - **Behavior change:** coverage is `partial` when the model returns a finding that Iris cannot read. Before, Iris dropped it, and the verdict could be `clean`. One bare value for a list field no longer stops the review.
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
+### Private chat ([guide](docs/integrations/telegram.md))
+- `chat_transport: telegram` (off by default): `iris --run` answers the IDs in `operator_ids` in a private chat. She reads watched repositories and her own reviews, and she can ask for one more review. Before, the adapter existed, but no code started it.
+- After she reads text of a pull request, that request is a draft until the owner sends `confirm C<n>`. This stays so for the whole conversation.
+- **Behavior change:** the watcher serves stored review requests also when `review.pr_comments` is off.
+- Telegram: a text above 4000 characters becomes several messages. Before, the end was lost.
 ### Repositories ([guide](docs/integrations/github.md#2-choose-the-repositories))
 - **Behavior change:** without `watched_repos`, the watcher covers each repository where the GitHub App is installed. Before, an empty list was an error. A list still limits the watcher to its names.
 - The setup wizard no longer needs a repository name.

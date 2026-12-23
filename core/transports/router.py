@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from core import config, engine, onboarding, shield
 from core.agent import Agent
@@ -15,6 +15,8 @@ _BRAKE_CMD_RE = re.compile(r"^(approve|confirm)\s+([LC])(\d+)$", re.I)
 # `approve` only applies plans (L<n>) and `confirm` only applies drafts (C<n>): ids share one sequence,
 # so the label letter must be checked against the stored kind, never dropped.
 _CMD_KIND = {("approve", "L"): "plan", ("confirm", "C"): "draft"}
+MAX_HISTORY = 12  # messages of a conversation that the next turn reads
+MAX_HISTORY_CHARS = 2_000  # of one message
 
 
 def _pending_notice(mem: Memory, label: str, platform: str) -> str:
@@ -26,6 +28,22 @@ def _pending_notice(mem: Memory, label: str, platform: str) -> str:
 
 
 @dataclass
+class Conversation:
+    """The last messages of one chat. It stays tainted, because an answer can repeat the text of another person."""
+
+    messages: list[dict[str, str]] = field(default_factory=list)
+    tainted: bool = False
+
+    def add(self, question: str, answer: str, *, tainted: bool) -> None:
+        new = [
+            {"role": "user", "content": question[:MAX_HISTORY_CHARS]},
+            {"role": "assistant", "content": answer[:MAX_HISTORY_CHARS]},
+        ]
+        self.messages = [*self.messages, *new][-MAX_HISTORY:]
+        self.tainted = self.tainted or tainted
+
+
+@dataclass
 class RouterContext:
     agent: Agent
     cfg: config.AgentConfig
@@ -34,6 +52,7 @@ class RouterContext:
     registry: ToolRegistry
     mem: Memory
     team_ids: frozenset[str] = frozenset()
+    conversation: Conversation | None = None  # without it, a turn reads only the current message
 
 
 def is_authorized_caller(event: IncomingEvent, ctx: RouterContext) -> bool:
@@ -94,13 +113,15 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         ctx.transport.send_text(event.channel_id, msg, thread_id=event.thread_id)
         return msg
 
+    talk = ctx.conversation or Conversation()
+    question = shield.mask_pii(event.text)
     turn = engine.TurnState(
         person_id=event.sender_id,
         channel_id=event.channel_id,
         origin="chat",
         is_public_caller=is_public,
         # Text from external/public callers is untrusted from the first token of the turn.
-        tainted_external=is_public,
+        tainted_external=is_public or talk.tainted,
     )
     system_prompt = f"{ctx.agent.persona}\n\n{ctx.agent.contract}"
     # Private communication profile is injected ONLY in that teammate's own DM (never shared channels).
@@ -116,7 +137,7 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
     reply = engine.run_turn(
         ctx.adapter,
         system_prompt=system_prompt,
-        user_message=shield.mask_pii(event.text),
+        user_message=question,
         turn=turn,
         registry=ctx.registry,
         allowed_tools=ctx.agent.tools,
@@ -124,8 +145,10 @@ def handle_incoming_event(event: IncomingEvent, ctx: RouterContext) -> str | Non
         mem=ctx.mem,
         max_steps=ctx.cfg.llm.max_tool_steps,
         prefix=ctx.cfg.prefix,
+        history=talk.messages,
     )
     ctx.transport.send_text(event.channel_id, reply, thread_id=event.thread_id)
+    talk.add(question, reply, tainted=turn.tainted_external)
     # Show what is waiting for approval from the store, in code: the model's own description of it may
     # have been written after reading attacker text. Each notice is its own message, so a long model
     # reply cannot push it past the transport's length cut (Discord ~2000 chars, Telegram ~4000).

@@ -63,14 +63,13 @@ def run_watch_sweep(
     jobs: list[tuple[str, dict[str, Any], bool, list[dict[str, Any]]]] = []
     for repo in repos:
         open_prs = list_open_prs(repo)
-        requests: dict[tuple[int, str], list[dict[str, Any]]] = {}
         if collect_comments is not None:
             collect_comments(repo, open_prs, last_reviews.get(repo, {}))
-            conn = db.connect(db_path)
-            try:
-                requests = conversation.load_requests(conn, repo)
-            finally:
-                conn.close()
+        conn = db.connect(db_path)
+        try:
+            requests = conversation.load_requests(conn, repo)  # from comments and from the chat
+        finally:
+            conn.close()
         for pr in open_prs:
             pair = (int(pr["number"]), str((pr.get("head") or {}).get("sha") or ""))
             asked = requests.get(pair, [])

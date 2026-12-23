@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 import time
 import urllib.error
@@ -58,6 +59,11 @@ def _sanitize_payload(data: dict[str, Any]) -> dict[str, Any]:
         else:
             out[k] = v
     return out
+
+
+def is_repo_name(name: str) -> bool:
+    """Whether this is `owner/name`. The name becomes a path and a URL."""
+    return bool(re.fullmatch(r"[\w.-]+/[\w.-]+", name)) and not {".", ".."} & set(name.split("/"))
 
 
 class GitHubApp:

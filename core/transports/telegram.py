@@ -9,6 +9,8 @@ from typing import Any, Callable
 from .. import shield
 from .base import IncomingEvent, OutboundCard
 
+MAX_TEXT = 4000
+
 
 def build_inline_keyboard(card: OutboundCard) -> dict[str, Any] | None:
     if not card.actions:
@@ -80,14 +82,18 @@ class TelegramAdapter:
     def send_text(self, channel_id: str, text: str, *, thread_id: str = "") -> dict[str, Any]:
         if not self.is_allowed(channel_id):
             raise PermissionError(f"Telegram chat {channel_id} is not in allowed_chat_ids")
-        payload: dict[str, Any] = {
-            "chat_id": channel_id,
-            "text": shield.sanitize_output(text, "telegram")[:4000],
-            "disable_web_page_preview": True,
-        }
-        if thread_id:
-            payload["reply_to_message_id"] = int(thread_id)
-        return self._call("sendMessage", payload)
+        rest = shield.sanitize_output(text, "telegram")
+        while True:  # a long text becomes several messages, cut at the end of a line
+            cut = len(rest) if len(rest) <= MAX_TEXT else rest.rfind("\n", 1, MAX_TEXT + 1)
+            if cut < 0:
+                cut = MAX_TEXT
+            payload: dict[str, Any] = {"chat_id": channel_id, "text": rest[:cut], "disable_web_page_preview": True}
+            if thread_id:
+                payload["reply_to_message_id"] = int(thread_id)
+            result = self._call("sendMessage", payload)
+            rest = rest[cut:].removeprefix("\n")
+            if not rest:
+                return result
 
     def send_card(self, channel_id: str, card: OutboundCard, *, thread_id: str = "") -> dict[str, Any]:
         if not self.is_allowed(channel_id):
@@ -97,7 +103,7 @@ class TelegramAdapter:
             lines.extend(["", f"_{card.footer}_"])
         payload: dict[str, Any] = {
             "chat_id": channel_id,
-            "text": "\n".join(lines)[:4000],
+            "text": "\n".join(lines)[:MAX_TEXT],
             "parse_mode": "Markdown",
             "disable_web_page_preview": True,
         }

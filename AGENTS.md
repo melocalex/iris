@@ -185,7 +185,8 @@ Each rule is an order. The _Why_ line gives the cause.
   _Why:_ the sweep reads these facts from GitHub, so a leaked secret cannot start an action. (`agents/iris/runtime.py`)
 - Webhook replay protection keys on the digest of the signed body, never on `X-GitHub-Delivery`.
   _Why:_ the header is outside the HMAC. A replayer can change it freely. (`core/webhook.py`)
-- Discord cuts a message at 1950 characters and Telegram at 4000. Never put a security notice after model text.
+- Discord cuts a message at 1950 characters. Telegram sends a long text as several messages of 4000 characters.
+  Never put a security notice after model text.
   _Why:_ the cut silently drops the end of the message. (`core/transports/discord.py`, `core/transports/telegram.py`)
 - `sqlite3` connections are not shared between threads. Each watcher worker opens its own connection.
   _Why:_ a shared connection fails or corrupts state under the parallel sweep. (`agents/iris/watcher/loop.py`)
@@ -212,6 +213,7 @@ Each rule is an order. The _Why_ line gives the cause.
 - **Open Code Review:** an optional engine that reads only a sanitized snapshot. (`agents/iris/ocr_engine.py`)
 - **OpenBot and MCP:** the stdio harness that OpenBot and Antigravity call. (`core/mcp_server.py`, `docs/openbot.md`)
 - **Slack, Discord and Telegram:** chat transports. Approvals go through the router. (`core/transports/`)
+  `iris --run` starts only the private Telegram chat, for the numeric IDs in `operator_ids`. (`agents/iris/chat.py`)
 - **Grafana (Prometheus and Loki):** read-only production data, PII-masked and taint-locked.
   (`core/grafana.py`, `agents/iris/loki_watch.py`)
 - **Web:** page reads with SSRF protection and DNS-rebinding IP pinning. (`core/web.py`)
