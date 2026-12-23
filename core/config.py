@@ -221,6 +221,7 @@ class AgentConfig:
     linters: tuple[LinterConfig, ...] = ()
     watch_enabled: bool = False
     scheduler_transport: str = "off"
+    chat_transport: str = "off"
     post_reviews: bool = False
     post_status: bool = False
     review_drafts: bool = False
@@ -319,6 +320,7 @@ class AgentConfig:
             linters=parse_linters(g("LINTERS", rev_y.get("linters"), ())),
             watch_enabled=parse_bool(g("WATCH_ENABLED", rev_y.get("watch_enabled"), False), key="WATCH_ENABLED"),
             scheduler_transport=str(g("SCHEDULER_TRANSPORT", data.get("scheduler_transport"), "off")).lower(),
+            chat_transport=str(g("CHAT_TRANSPORT", data.get("chat_transport"), "off")).lower(),
             post_reviews=parse_bool(g("POST_REVIEWS", rev_y.get("post_reviews"), False), key="POST_REVIEWS"),
             post_status=parse_bool(g("POST_STATUS", rev_y.get("post_status"), False), key="POST_STATUS"),
             review_drafts=parse_bool(g("REVIEW_DRAFTS", rev_y.get("review_drafts"), False), key="REVIEW_DRAFTS"),

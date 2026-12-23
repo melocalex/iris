@@ -328,7 +328,7 @@ Iris runs on a small framework, and you can use it for other agents. `iris-scaff
 - After an agent reads text from outside, its writes become drafts.
 - [Slack](docs/integrations/slack.md), [Discord](docs/integrations/discord.md) and [Telegram](docs/integrations/telegram.md) adapters, [reports](docs/reports.md), search and a scheduler are included.
 
-These are building blocks. `iris --run` starts the GitHub reviewer, not a chat bot. ([guide](docs/creating-agents.md))
+These are building blocks. `iris --run` starts the GitHub reviewer and, if you want it, a [private Telegram chat](docs/integrations/telegram.md) with her. The Slack and Discord adapters do not start a chat. ([guide](docs/creating-agents.md))
 
 ## Limits
 

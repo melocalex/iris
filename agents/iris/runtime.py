@@ -9,6 +9,7 @@ from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp
 from core.transports.slack import SlackAdapter
 from core.webhook import start_webhook_server
+from . import chat
 from .analyzers.linters import check_linters
 from .review_engines import LLMEngine, build_engines
 from .status import STATUS_CONTEXT
@@ -25,6 +26,10 @@ def _is_repo(name):
 def validate_runtime(cfg):
     if cfg.scheduler_transport not in ("off", "slack"):
         raise ValueError("scheduler_transport must be off or slack")
+    if cfg.chat_transport not in ("off", "telegram"):
+        raise ValueError("chat_transport must be off or telegram")
+    if cfg.chat_transport != "off" and not (cfg.watch_enabled and cfg.llm.active_providers):
+        raise ValueError("chat_transport requires review.watch_enabled and an enabled provider")
     if cfg.max_batches < 1:
         raise ValueError("review.max_batches must be positive")
     if cfg.diff_limit <= 0:
@@ -215,3 +220,5 @@ def configure_tasks(sup, cfg, path, adapter, rules):
         sup.add_periodic("watcher", 120, lambda: watch_once(cfg, path, github, engines, sup.metrics, rules))
         if cfg.webhook:
             start_webhook(sup, cfg)
+        if cfg.chat_transport == "telegram":
+            chat.start(sup, cfg, path, github, adapter)

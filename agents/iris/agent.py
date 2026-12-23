@@ -55,6 +55,7 @@ IRIS_TOOLS = frozenset({
     "comment_on_pr",
     "create_issue",
     "open_release_pr",
+    "request_review",
     # Chat, web, local audit
     "thread_history",
     "channel_history",
