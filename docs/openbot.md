@@ -51,7 +51,12 @@ A model cannot send a large diff in one call, and GitHub returns no diff for mor
 - A restart of the MCP server forgets the parts that were read.
 - For a private repository, the GitHub App needs read access to pull requests.
 
-**Known limit:** Iris knows that a part left the MCP server. She cannot know that the model used it.
+**Known limits**
+
+- Iris knows that a part left the MCP server. She cannot know that the model used it.
+- One process of the MCP server holds the record. If your host starts a server for each sub-agent, their parts do not
+  count, and coverage is `partial`.
+- A binary file with the name of an image is not in the parts. The review gives only the number of these files.
 
 ## Let Iris read the changed files
 
