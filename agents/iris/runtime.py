@@ -2,11 +2,10 @@
 
 from contextlib import closing
 from pathlib import Path
-import re
 import time
 
 from core import db, repo_reader, scheduler, secrets
-from core.github_app import GitHubApp
+from core.github_app import GitHubApp, is_repo_name
 from core.transports.slack import SlackAdapter
 from core.webhook import start_webhook_server
 from . import chat
@@ -17,10 +16,6 @@ from .watcher import WatchSweepError, run_watch_sweep
 from .watcher.conversation import collect
 from .watcher.usage import MeteredAdapter
 from .watcher.routing import configured_router
-
-
-def _is_repo(name):
-    return bool(re.fullmatch(r"[\w.-]+/[\w.-]+", name)) and not {".", ".."} & set(name.split("/"))
 
 
 def validate_runtime(cfg):
@@ -47,7 +42,7 @@ def validate_runtime(cfg):
         raise ValueError("economy_model requires cost_routing and an enabled provider")
     if not cfg.watch_enabled:
         return
-    if not all(map(_is_repo, cfg.watched_repos)):
+    if not all(map(is_repo_name, cfg.watched_repos)):
         raise ValueError("Set watched_repos to owner/repo names")
     if (cfg.post_status or cfg.post_reviews) and any(p.name == "fake" for p in cfg.llm.active_providers):
         raise ValueError("Fake providers cannot publish reviews or statuses")
@@ -82,7 +77,7 @@ def watched_repos(cfg, github):
         # The count has the open pull requests. A quiet repository costs no request to GitHub.
         and (repo["open_issues_count"] or (cfg.review_post_merge and (repo["pushed_at"] or "") >= day_ago))
     ]
-    if not all(map(_is_repo, names)):  # a name becomes a path and a URL
+    if not all(map(is_repo_name, names)):
         raise ValueError("GitHub returned a wrong repository name")
     return list(dict.fromkeys(names))  # a new installation can move a repository to the next page
 

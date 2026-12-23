@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from core import db, secrets, shield
+from core.github_app import is_repo_name
 from core.memory import Memory
 from core.tools.registry import ToolRegistry, ToolSpec
 from core.transports.router import Conversation, RouterContext, handle_incoming_event
 from core.transports.telegram import TelegramAdapter
 
-from .agent import IRIS
+from .agent import build_iris
 from .watcher.conversation import MAX_ROUNDS_PER_HEAD, load_requests
 
 log = logging.getLogger("iris.chat")
@@ -52,12 +53,13 @@ def _tools(cfg: Any, path: str | Path, github: Any, wake: Callable[[], None]) ->
     def names() -> list[str]:
         if cfg.watched_repos:
             return list(cfg.watched_repos)
-        return [r["full_name"] for r in github.list_installed_repos() if not r["archived"] and not r["disabled"]]
+        installed = github.list_installed_repos()
+        return list(dict.fromkeys(r["full_name"] for r in installed if not r["archived"] and not r["disabled"]))
 
     def find(repo: Any) -> str:
         """The model names the repository, and the App token can read others. Take the name from the list."""
         for name in names():
-            if name.lower() == str(repo).lower():
+            if name.lower() == str(repo).lower() and is_repo_name(name):
                 return name
         raise ValueError(f"{str(repo)[:100]!r} is not a repository that Iris watches")
 
@@ -161,7 +163,7 @@ def start(sup: Any, cfg: Any, path: str | Path, github: Any, adapter: Any) -> No
     """Add the chat to the service. The token stays out of each error, because the URL of Telegram holds it."""
     transport = TelegramAdapter(secrets.get_secret("TELEGRAM_BOT_TOKEN", required=True))
     contract = Path(__file__).with_name("contract.md").read_text(encoding="utf-8") + RULES
-    agent = replace(IRIS, contract=contract, tools=TOOLS)
+    agent = replace(build_iris(cfg.voice), contract=contract, tools=TOOLS)
     registry = _tools(cfg, path, github, lambda: sup.wake("watcher"))
     owners = {person for person in cfg.operator_ids if person.isdecimal()}  # Telegram has numbers only
     unknown: set[str] = set()

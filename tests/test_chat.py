@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from agents.iris import chat, runtime
-from agents.iris.agent import IRIS
+from agents.iris.agent import IRIS, load_voice
 from agents.iris.watcher import conversation, run_watch_sweep
 from core import db, engine
 from core.agent import use
@@ -302,6 +302,32 @@ def test_only_a_watched_repository_can_be_named(phone, name, repo):
     phone.start(tool(name, repo=repo, number=7), answer("No."))
     phone.receive(say("look at it"))
     assert "is not a repository that Iris watches" in phone.results()
+
+
+def test_a_repository_on_two_pages_is_listed_once(phone):
+    phone.github = Mock(wraps=GitHub())
+    phone.github.list_installed_repos.return_value = GitHub().list_installed_repos() * 2
+    phone.start(tool("list_repos"), answer())
+    phone.receive(say("what do you watch?"))
+    assert phone.results().count("org/api") == 1
+
+
+@pytest.mark.parametrize("voice", ["default", "spicy"])
+def test_the_chat_has_the_voice_of_the_configuration(phone, monkeypatch, voice):
+    prompts, run = [], engine.run_turn
+    monkeypatch.setattr(engine, "run_turn", lambda *a, **k: prompts.append(k["system_prompt"]) or run(*a, **k))
+    phone.start(voice=voice)
+    phone.receive(say("hello"))
+    assert load_voice(voice) in prompts[0] and "# This chat" in prompts[0]
+
+
+def test_a_wrong_name_from_github_reaches_no_url(phone):
+    phone.github = Mock(wraps=GitHub())
+    phone.github.list_installed_repos.return_value = [{"full_name": "org/..", "archived": False, "disabled": False}]
+    phone.start(tool("get_pr", repo="org/..", number=7), answer("No."))
+    phone.receive(say("look at it"))
+    assert "is not a repository that Iris watches" in phone.results()
+    phone.github.get_pr.assert_not_called()
 
 
 def test_a_list_of_the_operator_limits_the_chat(phone):

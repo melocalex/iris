@@ -35,6 +35,7 @@ Write `/new` to start a new conversation.
 | Ask for one more review of a commit, at most two times | Send you a message that you did not ask for |
 
 - The author of a pull request can write text that gives orders to Iris. So after she reads one, a request for a review becomes a draft. Iris sends you the draft, and you answer `confirm C1`. After `/new`, she needs no confirmation until she reads such text again.
+- What you two write goes through the servers of Telegram, and a chat with a bot has no end-to-end encryption. That includes code of private repositories when you ask about it.
 - She remembers the last 12 messages, until `/new` or a restart. The local database keeps the first 500 characters of each answer.
 - The chat and the reviews share `budget.day_usd`. At the limit, she answers without the model.
 - She reads text messages only. When the service stops during an answer, send the message again.
