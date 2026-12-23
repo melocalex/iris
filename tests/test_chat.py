@@ -324,9 +324,9 @@ def test_the_chat_has_the_voice_of_the_configuration(phone, monkeypatch, voice):
 def test_a_wrong_name_from_github_reaches_no_url(phone):
     phone.github = Mock(wraps=GitHub())
     phone.github.list_installed_repos.return_value = [{"full_name": "org/..", "archived": False, "disabled": False}]
-    phone.start(tool("get_pr", repo="org/..", number=7), answer("No."))
+    phone.start(tool("get_pr", repo="org/..", number=7), tool("list_repos"), answer("No."))
     phone.receive(say("look at it"))
-    assert "is not a repository that Iris watches" in phone.results()
+    assert "is not a repository that Iris watches" in phone.results(1) and "org/.." not in phone.results(2)
     phone.github.get_pr.assert_not_called()
 
 

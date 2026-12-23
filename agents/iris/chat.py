@@ -54,12 +54,13 @@ def _tools(cfg: Any, path: str | Path, github: Any, wake: Callable[[], None]) ->
         if cfg.watched_repos:
             return list(cfg.watched_repos)
         installed = github.list_installed_repos()
-        return list(dict.fromkeys(r["full_name"] for r in installed if not r["archived"] and not r["disabled"]))
+        found = (r["full_name"] for r in installed if not r["archived"] and not r["disabled"])
+        return list(dict.fromkeys(filter(is_repo_name, found)))
 
     def find(repo: Any) -> str:
         """The model names the repository, and the App token can read others. Take the name from the list."""
         for name in names():
-            if name.lower() == str(repo).lower() and is_repo_name(name):
+            if name.lower() == str(repo).lower():
                 return name
         raise ValueError(f"{str(repo)[:100]!r} is not a repository that Iris watches")
 
