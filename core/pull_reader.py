@@ -240,7 +240,7 @@ def _split_file(block: str, limit: int) -> list[str]:
     header, *hunks = re.split(r"(?m)^(?=@@ -\d)", block)
     pieces, piece = [], header
     for hunk in hunks:
-        for chunk in _split_hunk(hunk, limit - len(header)):
+        for chunk in split_hunk(hunk, limit - len(header)):
             if piece != header and len(piece) + len(chunk) > limit:
                 pieces.append(piece)
                 piece = header
@@ -248,7 +248,7 @@ def _split_file(block: str, limit: int) -> list[str]:
     return [*pieces, piece]
 
 
-def _split_hunk(hunk: str, room: int) -> list[str]:
+def split_hunk(hunk: str, room: int) -> list[str]:
     """Cut a hunk between lines. Cut inside a line only when the line alone is too long."""
     if len(hunk) <= room:
         return [hunk]
