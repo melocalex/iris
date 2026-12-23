@@ -8,7 +8,7 @@ def write_initial_config(
     dest: Path,
     *,
     org: str = "your-org",
-    repo: str = "your-org/your-repo",
+    repo: str = "",
     provider: str = "anthropic",
     voice: str = "default",
     language: str = "auto",
@@ -16,14 +16,14 @@ def write_initial_config(
     post_reviews: bool = False,
 ) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    watched = f"watched_repos:\n  - {repo}\n" if repo else ""
     content = (
         "slug: iris\n"
         "env: dev\n"
         f"language: {language}\n"
         f"voice: {voice}\n"
         f"org: {org}\n"
-        "watched_repos:\n"
-        f"  - {repo}\n"
+        f"{watched}"
         "default_base_branch: main\n"
         "mention_scope: operator\n"
         "operator_ids: []\n"
@@ -45,7 +45,7 @@ def run_wizard(dest: Path = Path("config/iris.yml"), *, use_defaults: bool = Fal
     if use_defaults:
         return write_initial_config(dest)
     org = input("GitHub org/user [your-org]: ").strip() or "your-org"
-    repo = input(f"Repo to watch [{org}/app]: ").strip() or f"{org}/app"
+    repo = input("Repo to watch [every repo with the GitHub App]: ").strip()
     provider = input("LLM provider (anthropic/openrouter/fake) [anthropic]: ").strip() or "anthropic"
     voice = input("Voice (default/spicy) [default]: ").strip() or "default"
     language = input("Language (auto/en/pt-BR/es/...) [auto]: ").strip() or "auto"

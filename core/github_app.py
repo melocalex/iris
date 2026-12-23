@@ -202,6 +202,18 @@ class GitHubApp:
                 break
         return items
 
+    def list_installed_repos(self) -> list[dict[str, Any]]:
+        """Return each repository of this installation. The person who installs the App chooses them."""
+        repos: list[dict[str, Any]] = []
+        for page in range(1, 31):
+            data = self.request("GET", f"/installation/repositories?per_page=100&page={page}")
+            repos.extend(data["repositories"])
+            if len(repos) >= data["total_count"]:
+                return repos
+            if not data["repositories"]:
+                break
+        raise RuntimeError("Incomplete list of installed repositories")
+
     def get_checks(self, repo: str, ref: str) -> list[dict[str, Any]]:
         checks = []
         for page in range(1, 31):

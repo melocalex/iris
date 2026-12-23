@@ -41,6 +41,7 @@ API, with the same rules as before. The content of a delivery reaches no other c
 ## Limits
 
 - Polling goes on, so a lost delivery only means a wait of up to 120 seconds. GitHub does not send a failed delivery again.
-- Each sweep covers all watched repositories. Many busy repositories use more of the API rate limit of the App.
+- Each sweep covers all watched repositories. Without `watched_repos`, it skips a repository with no open issue, no open
+  PR and no recent push. Many busy repositories use more of the API rate limit of the App.
 - A long review delays the next sweep, because one watcher runs at a time.
 - `iris_webhook_wakes_total` counts the deliveries that woke the watcher.

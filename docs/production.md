@@ -12,7 +12,6 @@ python -m agents.iris --config config/iris.yml --run
 Merge the following settings into the existing YAML. Configure a real provider or disable the LLM explicitly. Keep production boot checks enabled in production.
 
 ```yaml
-watched_repos: [your-org/your-repo]
 scheduler_transport: "off"
 review:
   watch_enabled: true
@@ -26,6 +25,7 @@ review:
 ```
 
 - Provide `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY_PATH`. Allow reads of metadata, pull requests, checks and contents. Add pull request or commit status write permissions only when enabling the corresponding output.
+- Install the App on the repositories that Iris must review. To cover fewer, set `watched_repos` ([details](integrations/github.md#2-choose-the-repositories)).
 - The watcher polls every 120 seconds after each sweep. A [webhook](webhook.md) can wake it earlier. Open PRs with pending check runs wait for another sweep. The optional post-merge pass covers merges in the last 24 hours among the 100 most recently updated closed PRs. It only comments.
 - Advisory mode still stores local findings and can send code to the chosen model. The native adapter records estimated usage in SQLite and stops starting calls once the daily estimate reaches `budget.day_usd`. The last call can exceed the threshold. Set model pricing overrides where appropriate. External engines have separate costs.
 - For OCR and CLI engines provide an object clone under `clones_dir/owner/repo`. Missing layers, unavailable Python source, unsupported paths and truncated context degrade coverage. A partial review stays pending unless a blocker forces failure. A failed review layer gets up to two additional sweeps before publishing an inconclusive result. A new commit triggers a fresh review. For a repeat on the same head, comment `@iris review` ([setup](pull-request-reviews.md#answer-comments)) or use a separate pilot database with publication disabled. A completed pilot review is deduplicated even after enabling publication.

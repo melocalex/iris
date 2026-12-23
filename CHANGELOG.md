@@ -11,6 +11,10 @@
 - **Measurement:** `python -m evals.review_quality` compares reviews with `review.repo_context` off and on. It uses 20 labelled synthetic pull requests, a live model and a spend limit. It is opt-in ([guide](docs/evaluation.md#review-quality-with-a-live-model)).
 - **Behavior change:** coverage is `partial` when the model returns a finding that Iris cannot read. Before, Iris dropped it, and the verdict could be `clean`. One bare value for a list field no longer stops the review.
 - New metrics: `iris_prior_findings_<state>_total`, `iris_comment_requests_total` and `iris_releases_total`.
+### Repositories ([guide](docs/integrations/github.md#2-choose-the-repositories))
+- **Behavior change:** without `watched_repos`, the watcher covers each repository where the GitHub App is installed. Before, an empty list was an error. A list still limits the watcher to its names.
+- The setup wizard no longer needs a repository name.
+
 ### External linters ([guide](docs/linters.md))
 - `review.linters` (off by default) runs `shellcheck`, `actionlint`, `biome`, `gitleaks` or any tool that prints SARIF on the changed files. Results are Stage 0 alerts on added lines. A linter that does not finish is a coverage gap. Linter settings in the PR have no effect.
 - Four more built-in linters: `ruff`, `hadolint`, `semgrep` and `eslint`. The last two need `config`, the full path of your rules file.

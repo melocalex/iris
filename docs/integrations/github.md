@@ -20,7 +20,20 @@ Never give Iris a personal access token (PAT). Create a dedicated GitHub App own
 - `GITHUB_APP_INSTALLATION_ID`
 - `GITHUB_APP_PRIVATE_KEY_PATH` (mode `0600`, or systemd credential)
 
-## 2. Optional Required Status Ruleset (`iris/review`)
+## 2. Choose the Repositories
+Install the App on a repository, and the watcher reviews its pull requests. A change of the installation needs no restart: the next sweep sees it.
+
+| `watched_repos` in `config/iris.yml` | The watcher covers |
+| --- | --- |
+| Not set | Each repository of the installation, public or private. It skips an archived repository. |
+| A list of `owner/name` | Only the repositories in the list |
+
+- The person who installs the App chooses the repositories. An injected pull request cannot add one.
+- One Iris covers one installation, so one account or organization (`GITHUB_APP_INSTALLATION_ID`).
+- Each new repository can cost model calls. `budget.day_usd` limits the native calls of a day.
+- This is for the service (`iris --run`). For an MCP host, see [the OpenBot guide](../openbot.md).
+
+## 3. Optional Required Status Ruleset (`iris/review`)
 Lock the required check to your App's `integration_id` so no user or other app can spoof it:
 ```bash
 APP_ID=$(gh api /apps/<your-app-slug> --jq .id)
@@ -40,7 +53,7 @@ gh api -X POST "repos/<org>/<repo>/rulesets" --input - <<JSON
 JSON
 ```
 
-## 3. Emergency Release Command
+## 4. Emergency Release Command
 Set `review.pr_comments` and `review.post_status`. Then an authorized login (`release_logins` in `config/iris.yml`) can comment on a PR that Iris holds:
 ```text
 @iris release abc1234: hotfix verified by on-call

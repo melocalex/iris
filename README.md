@@ -196,15 +196,14 @@ assert result["alerts"][0]["path"] == "migrations/001.sql"
 
 ## Put Iris on GitHub
 
-Start with one repository, and do not publish the reviews yet.
+Start with one repository, and do not publish the reviews yet. Iris reviews each repository where you install her GitHub App. There is no list to keep.
 
 1. Install the YAML extra: `python -m pip install -e ".[yaml]"`.
 2. Copy [the example configuration](config/iris.example.yml) to `config/iris.yml`.
-3. Create a [dedicated GitHub App](docs/production.md#start-with-an-advisory-pilot) and choose a [model provider](docs/llm-providers.md).
+3. Create a [dedicated GitHub App](docs/production.md#start-with-an-advisory-pilot), install it on one repository, and choose a [model provider](docs/llm-providers.md).
 4. Put these settings into the configuration:
 
 ```yaml
-watched_repos: [your-org/your-repo]
 review:
   watch_enabled: true
   layers: [stage0, llm]
