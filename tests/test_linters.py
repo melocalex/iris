@@ -294,6 +294,11 @@ def test_many_files_are_a_gap(tool, monkeypatch):
     assert gaps == ["Linters read only the first 1 of 2 changed files"]
 
 
+def test_many_files_without_a_linter_are_not_a_gap(monkeypatch):
+    monkeypatch.setattr(linters, "MAX_FILES", 1)
+    assert run_linters((), parse_patches(DIFF + new_file("b.sh", "x")), None) == ([], [])
+
+
 def test_model_cannot_drop_a_linter_blocker_or_hide_a_broken_linter(tool):
     with closing(db.connect(":memory:")) as conn:
         assert review(conn, tool(sarif(result()), severity="blocker"), "a" * 40)[0]["verdict"] == "blocker"

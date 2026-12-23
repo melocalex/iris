@@ -101,7 +101,8 @@ python -m agents.iris --preflight examples/orders.diff   # Stage 0 on one diff
 | `core/review/` | Review schema, **verdict derivation** (`schema.py`), diff parsing, inline anchoring and rendering. |
 | `core/shield.py` | Tool sink classes, taint gate, nonce fence, PII masking, mass-mention disarm and prod boot checks. |
 | `core/brake.py`, `core/engine.py` | Action Brake (plans `L<n>`, drafts `C<n>`, caps) and the tool-calling turn loop. |
-| `core/mcp_server.py` | MCP stdio harness: `preflight_pr`, `validate_review`, `fence_untrusted`, `mask_pii`, `get_my_profile`. |
+| `core/mcp_server.py` | MCP stdio harness: `preflight_pr`, `read_pr`, `validate_review`, `fence_untrusted`, `mask_pii`, `get_my_profile`. |
+| `core/pull_reader.py` | One PR of any size for an MCP host: diff from git, parts, and which parts were handed out. |
 | `core/webhook.py`, `core/github_app.py` | HMAC webhook receiver and the least-privilege GitHub App client. |
 | `core/repo_reader.py`, `agents/iris/repo_context.py` | Bounded reads of one commit from git objects, and the read-only tools of the reviewer. |
 | `core/llm_*.py`, `core/review_config.py` | Provider adapters, fallback chain and review layer config. |
@@ -136,6 +137,9 @@ Each rule is an order. The _Why_ line gives the cause.
 - An entry in `coverage_notes` always makes coverage `partial`. Python never reads its text to decide. A remark goes
   in `review_notes`, which never changes coverage.
   _Why:_ a rule that sorts notes by their words can hide a file that nobody read. (`core/review/schema.py`)
+- Over MCP, GitHub names the commits of a PR, and Python records which parts it handed out. The record can only make
+  coverage partial. No tool argument can add a part or choose the base.
+  _Why:_ a model that read an injected PR can claim a complete read or ask for a smaller diff. (`core/pull_reader.py`)
 - A comment starts a review, a dismissal or a release only through login, association, account type and time from GitHub.
   _Why:_ anyone can write a comment on a public PR. (`agents/iris/watcher/conversation.py`)
 - A linter never reads settings from the PR, and a linter that did not finish is a coverage gap.

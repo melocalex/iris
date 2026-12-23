@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import claude_cli, secrets
@@ -24,6 +25,7 @@ MAX_READ_CHARS = 20_000
 MAX_DIR_ENTRIES = 200
 MAX_MATCHES = 50
 MAX_LINE_CHARS = 240
+MAX_DIFF_BYTES = 20_000_000
 _MAX_GREP_BYTES = 1_000_000
 _SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -85,6 +87,14 @@ def open_commit(git_dir: Path, remote: str, sha: str, *, token: str = "") -> Rep
     return RepoReader(git_dir, sha)
 
 
+@dataclass(frozen=True)
+class Change:
+    """One changed file: its old and new name as git stores them, and its block of the diff."""
+
+    paths: tuple[str, ...]
+    block: str
+
+
 class RepoReader:
     def __init__(self, git_dir: Path, sha: str) -> None:
         self.git_dir = git_dir
@@ -136,6 +146,37 @@ class RepoReader:
                 break
             shown.append(text)
         return "\n".join([f"[lines {first}-{last} of {len(lines)}]", *shown])
+
+    def changes(self, base: str) -> list[Change]:
+        """Return the diff from commit `base`, one entry for each changed file. `base` must be in the cache.
+
+        The cache has no working tree, so a `.gitattributes` file of the PR cannot turn a source file into a binary.
+        """
+        check_sha(base)
+        names = self._diff(base, "--name-status", "-z").split(b"\0")[:-1]
+        blocks = re.split(r"(?m)^(?=diff --git )", self._diff(base, "--patch").decode("utf-8", "replace"))[1:]
+        out, at, used = [], 0, 0
+        while at < len(names):
+            status, count = names[at][:1], 2 if names[at][:1] in b"RC" else 1
+            paths = tuple(name.decode("utf-8", "replace") for name in names[at + 1:at + 1 + count])
+            size = 2 if status == b"T" else 1  # a file that becomes a symlink: one block deletes, one adds
+            out.append(Change(paths, "".join(blocks[used:used + size])))
+            at, used = at + 1 + count, used + size
+        if used != len(blocks):
+            raise RuntimeError("The diff does not match its list of files")
+        return out
+
+    def _diff(self, base: str, *options: str) -> bytes:
+        command = [
+            "git", "-C", str(self.git_dir), "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames",
+            *options, base, self.sha, "--",
+        ]
+        raw, code = bounded_output(command, env=_env(), limit=MAX_DIFF_BYTES, timeout=60)
+        if len(raw) > MAX_DIFF_BYTES:
+            raise ValueError(f"The diff is larger than {MAX_DIFF_BYTES} bytes")
+        if code != 0:
+            raise RuntimeError("git diff failed")
+        return raw
 
     def list_dir(self, path: str = "") -> str:
         """Return the direct children of one directory. Directories end with a slash."""

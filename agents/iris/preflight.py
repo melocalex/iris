@@ -47,6 +47,17 @@ _NO_VERIFY_RE = re.compile(r"--no-verify\b", re.I)
 TRUNCATION_MARKER = "\n... [diff prioritized and truncated; inspect remaining files individually]"
 
 
+def path_rank(path: str) -> int:
+    """Reading order: critical code -> app code -> tests -> generated/docs."""
+    if _GENERATED_RE.search(path):
+        return 3
+    if _TEST_RE.search(path):
+        return 2
+    if _CRITICAL_PATH_RE.search(path):
+        return 0
+    return 1
+
+
 def prioritize_diff(diff: str, limit: int = 12_000) -> str:
     """Order diff blocks: critical code -> app code -> tests -> generated/docs."""
     if not diff or len(diff) <= limit or "diff --git " not in diff:
@@ -55,14 +66,7 @@ def prioritize_diff(diff: str, limit: int = 12_000) -> str:
     head = "" if blocks[0].startswith("diff --git ") else blocks.pop(0)
 
     def rank(block: str) -> int:
-        path = git_path(block.partition("\n")[0]) or ""
-        if _GENERATED_RE.search(path):
-            return 3
-        if _TEST_RE.search(path):
-            return 2
-        if _CRITICAL_PATH_RE.search(path):
-            return 0
-        return 1
+        return path_rank(git_path(block.partition("\n")[0]) or "")
 
     ordered = head + "".join(sorted(blocks, key=rank))
     return ordered[:limit] + TRUNCATION_MARKER

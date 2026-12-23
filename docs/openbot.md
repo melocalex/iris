@@ -10,6 +10,7 @@ Copying only `persona.md` into OpenBot would drop Stage 0 structural checks, non
 | MCP Tool | What it enforces |
 | --- | --- |
 | `preflight_pr` | Stage 0 SQL statement parser + Python AST + JS/TS structural checks + diff prioritizer (up to 96,000 characters) |
+| `read_pr` | Hands out the diff of a PR of any size in parts, inside a nonce fence. A part that was not read makes coverage partial |
 | `fence_untrusted` | Wraps external PR/comment/log/web text in a cryptographic per-turn nonce fence |
 | `mask_pii` | Redacts emails, card numbers, phone numbers, and formatted tax IDs |
 | `validate_review` | Validates structured review JSON, strips unproven blockers, runs Stage 0 itself when given the PR `diff` and merges its alerts in code, forces partial coverage on truncated diffs, derives verdict in code, renders Markdown |
@@ -25,10 +26,37 @@ Copying only `persona.md` into OpenBot would drop Stage 0 structural checks, non
 
 After an update of Iris, restart the MCP server. If you copied `openbot/AGENTS.md` into the agent, copy it again.
 
+## Review a pull request of any size
+
+A model cannot send a large diff in one call, and GitHub returns no diff for more than 300 files. With `repo` and
+`number`, Iris reads the pull request herself:
+
+1. `preflight_pr` asks GitHub for the commits. Iris makes the diff from git and runs Stage 0 on all of it. The answer
+   gives the number of `parts`.
+2. `read_pr` hands out one part, of about 32,000 characters. Code comes first, then tests, then data and generated files.
+3. `validate_review` runs Stage 0 again, checks each quoted line against the real diff, and derives the verdict.
+
+| Content | Result |
+| --- | --- |
+| A part that nobody read | Coverage is `partial`. |
+| Images, fonts, audio and video | No text to read. The review gives their number. |
+| Another binary file, for example `.so` | Coverage gap |
+| A file with a secret name, for example `.env` | Coverage gap. Iris never hands it out. |
+| A diff above 20 MB | An error. Split the pull request. |
+
+- The repository must be in [`IRIS_MCP_REPOS`](#let-iris-read-the-changed-files).
+- The first call downloads two commits. For a repository of 500 MB, that took 49 seconds. If your host stops waiting,
+  call `preflight_pr` again.
+- The parts belong to one commit. To read a new commit, call `preflight_pr` again.
+- A restart of the MCP server forgets the parts that were read.
+- For a private repository, the GitHub App needs read access to pull requests.
+
+**Known limit:** Iris knows that a part left the MCP server. She cannot know that the model used it.
+
 ## Let Iris read the changed files
 
 A diff shows pieces of a file. Python cannot parse half of a function, so Stage 0 reports a coverage gap. The verdict
-is then `inconclusive`. With `repo` and `head_sha`, `preflight_pr` and `validate_review` read each changed file at the
+is then `inconclusive`. With `repo` and `number`, or with `repo` and `head_sha`, `preflight_pr` and `validate_review` read each changed file at the
 PR commit.
 
 Set these variables in the `env` of the MCP server:
@@ -42,7 +70,7 @@ Set these variables in the `env` of the MCP server:
 - The server needs `git` and access to `github.com`. A public repository needs no credential.
 - The model names the repository, but the server accepts only a name in `IRIS_MCP_REPOS`.
 - Stage 0 compares each file with the diff. A file that differs is a coverage gap.
-- The tools never return the text of a file. They run no code from the PR.
+- `read_pr` returns the diff. The tools return no other text of a file. They run no code from the PR.
 - If a read fails, the review says so, and coverage is `partial`. The log of the MCP server gives the details.
 - If you set `GITHUB_APP_ID`, set the other two App variables too. Without them, each read fails.
 
@@ -53,11 +81,10 @@ Set these variables in the `env` of the MCP server:
 | `coverage_notes` | What the review needs and the model did not read | Coverage is `partial`. The verdict is never `clean`. |
 | `review_notes` | Other remarks, for example "did not run the PR code" | None. The review shows at most 5. |
 
-Python never moves a note from one field to the other. A diff above 96,000 characters is still `partial`.
+Python never moves a note from one field to the other. A `diff` argument above 96,000 characters is still `partial`. Use `number` for a larger pull request.
 
 **Known limits**
 
-- Over MCP, a model sends the diff and the review. Iris cannot prove that the diff is the diff of the PR.
-  The [watcher](production.md) reads the diff from GitHub.
-- The gap "source differs from diff" tells the caller if its lines match a file. List only repositories that the
-  users of the MCP host can read.
+- Without `number`, a model sends the diff. Iris cannot prove that it is the diff of the PR.
+- List only repositories that the users of the MCP host can read. `read_pr` gives them the diff of each PR there. The
+  gap "source differs from diff" tells a caller if its lines match a file.

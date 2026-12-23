@@ -20,7 +20,7 @@ Register Iris's deterministic Python harness in `~/.gemini/config/mcp_config.jso
   }
 }
 ```
-This gives Antigravity direct access to `preflight_pr`, `fence_untrusted`, `mask_pii`, and `validate_review`. Load Iris's rules (`agents/iris/reviewer.md` and `agents/iris/contract.md`) via workspace `AGENTS.md` or a custom skill/rule.
+This gives Antigravity direct access to `preflight_pr`, `read_pr`, `fence_untrusted`, `mask_pii`, and `validate_review`. Load Iris's rules (`agents/iris/reviewer.md` and `agents/iris/contract.md`) via workspace `AGENTS.md` or a custom skill/rule. Iris can [review a pull request of any size](../openbot.md#review-a-pull-request-of-any-size): ask for a review by repository and number.
 
 ## Option B — Headless via the Public Python SDK (`agents/iris/antigravity_engine.py`)
 ```bash
