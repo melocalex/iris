@@ -526,11 +526,13 @@ def test_a_renamed_secret_file_stays_hidden(pull, old):
 
 
 def test_a_file_with_the_name_that_stage0_reads_changes_nothing(pull):
-    """Stage 0 reads `.env b/log.py` in the header of the renamed file. The author adds a file with that name."""
-    pull.commit({"dir b/.env": "# one\n# two\n# three\n# four\n" * 5})
+    """Stage 0 reads `.env b/log.py` in the header of both renamed files. Only the second one is a normal file."""
+    pull.commit({"dir b/.env": "# one\n# two\n# three\n# four\n" * 5, "q.py": "# five\n# six\n# seven\n" * 5})
     pull.base = pull.head
     git(pull.root, "mv", "dir b/.env", "log.py")
-    pull.commit({"log.py": "# one\n# two\n# three\n# four\n" * 5 + LOGS, ".env b/log.py": "x = 1\n"})
+    (pull.root / ".env b").mkdir()
+    git(pull.root, "mv", "q.py", ".env b/log.py")
+    pull.commit({"log.py": "# one\n# two\n# three\n# four\n" * 5 + LOGS})
     assert "`password`" not in str(pull.call("preflight_pr")) + str(pull.review())
 
 

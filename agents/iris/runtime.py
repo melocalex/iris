@@ -6,6 +6,7 @@ import time
 
 from core import db, repo_reader, scheduler, secrets
 from core.github_app import GitHubApp, is_repo_name
+from core.memory import Memory
 from core.transports.slack import SlackAdapter
 from core.webhook import start_webhook_server
 from . import chat
@@ -83,11 +84,37 @@ def watched_repos(cfg, github):
 
 
 def watch_once(cfg, path, github, engines, metrics, rules):
+    clones = Path(cfg.clones_dir or Path(path).parent / "clones")
+    from_git = {}  # (repo, number) -> the commit of a diff that Iris made herself
+
+    def get_diff(repo, number):
+        try:
+            return github.get_pr_diff(repo, number)
+        except RuntimeError as exc:
+            if "HTTP 406" not in str(exc):
+                raise
+        # GitHub makes no diff above 300 files or 20,000 lines. Iris makes it from the two commits.
+        pull = github.get_pr(repo, number)
+        head = pull["head"]["sha"]
+        base = github.merge_base(repo, pull["base"]["sha"], head)
+        open_repo(repo, base)
+        diff = "".join(change.block for change in open_repo(repo, head).changes(base))
+        from_git[repo, number] = head
+        return diff
+
     def verify(repo, number, sha):
         current = github.get_pr(repo, number)
-        if not sha or current["head"]["sha"] != sha:
+        if not sha or current["head"]["sha"] != sha or from_git.get((repo, number), sha) != sha:
             raise RuntimeError("PR head changed during review")
-        return current.get("changed_files")
+        # The diff from git has every file. GitHub can pair the renames in another way, so its count can differ.
+        return None if (repo, number) in from_git else current.get("changed_files")
+
+    def within_budget():
+        with closing(db.connect(path)) as conn:
+            if Memory(conn).spend_today_usd() < cfg.budget.day_usd:
+                return True
+        metrics.inc("iris_review_budget_waits_total")
+        return False
 
     def publish(repo, number, sha, event, body, comments):
         verify(repo, number, sha)
@@ -97,7 +124,7 @@ def watch_once(cfg, path, github, engines, metrics, rules):
         github.set_commit_status(repo, sha, context=context, state=state, description=description)
 
     def open_repo(repo, sha):
-        cache = Path(cfg.clones_dir) / "_context" / f"{repo}.git"
+        cache = clones / "_context" / f"{repo}.git"
         return repo_reader.open_commit(cache, f"https://github.com/{repo}.git", sha, token=github.token())
 
     def release(repo, sha, description):
@@ -132,8 +159,9 @@ def watch_once(cfg, path, github, engines, metrics, rules):
                 list_merged_prs=github.list_recent_merges if cfg.review_post_merge else None,
                 review_drafts=cfg.review_drafts,
                 review_post_merge=cfg.review_post_merge,
-                get_diff=github.get_pr_diff,
+                get_diff=get_diff,
                 get_checks=github.get_checks,
+                may_start=within_budget if "llm" in cfg.review_layers.layers else None,
                 verify_head=verify,
                 load_source=github.get_source,
                 open_repo=open_repo if cfg.repo_context else None,

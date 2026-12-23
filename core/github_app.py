@@ -208,6 +208,10 @@ class GitHubApp:
                 break
         return items
 
+    def merge_base(self, repo: str, base: str, head: str) -> str:
+        # The second page has the merge base without the list of files.
+        return self.request("GET", f"/repos/{repo}/compare/{base}...{head}?per_page=1&page=2")["merge_base_commit"]["sha"]
+
     def list_installed_repos(self) -> list[dict[str, Any]]:
         """Return each repository of this installation. The person who installs the App chooses them."""
         repos: list[dict[str, Any]] = []
