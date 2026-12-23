@@ -25,6 +25,7 @@ from agents.iris.preflight import path_rank
 
 from . import github_app, repo_reader, secrets, shield
 from .config import parse_list
+from .review.diff import git_path
 
 PART_CHARS = 32_000  # an MCP host can cut a long tool result, and JSON adds to the text
 MAX_OPEN = 8
@@ -55,7 +56,7 @@ class Pull:
     reader: repo_reader.RepoReader
     diff: str = ""  # only for Stage 0: it has the files with a secret name
     evidence: str = ""  # the diff without these files: a quote is compared with this text
-    withheld: set[str] = field(default_factory=set)
+    named: set[str] = field(default_factory=set)  # the files in `evidence`, as Stage 0 reads their names
     file_count: int = 0
     media: int = 0
     parts: list[str] = field(default_factory=list)
@@ -69,11 +70,11 @@ class Pull:
         return [f"{missing} of {len(self.parts)} parts of the diff {'was' if missing == 1 else 'were'} not read"]
 
     def hide(self, alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keep each alert, but not its text when the file has a secret name. An alert can quote the code."""
+        """Keep each alert, but its text only for a file that Iris can show. An alert can quote the code."""
         kept = ("severity", "category", "path", "line", "file_line")
         return [
-            {**{key: alert[key] for key in kept if key in alert}, "message": HIDDEN}
-            if alert.get("path") in self.withheld else alert
+            alert if alert.get("path") is None or alert["path"] in self.named
+            else {**{key: alert[key] for key in kept if key in alert}, "message": HIDDEN}
             for alert in alerts
         ]
 
@@ -212,18 +213,24 @@ def _is_media(reader: repo_reader.RepoReader, change: repo_reader.Change) -> boo
     return start.startswith(_MEDIA_START) or start[4:8] == b"ftyp"
 
 
+def _names(block: str) -> set[str | None]:
+    """The names that Stage 0 reads in a block. For an odd name, for example `a b/c`, it is not the real name."""
+    return {git_path(line) for line in block.split("\n") if line.startswith("diff --git ")}
+
+
 def _plan(pull: Pull) -> None:
     """Sort the changed files into parts, gaps and media."""
     changes = pull.reader.changes(pull.base)
     pull.diff, pull.file_count = "".join(change.block for change in changes), len(changes)
-    shown, withheld, binary, long, evidence = [], [], [], [], []
+    shown, withheld, binary, long, evidence, secret = [], [], [], [], [], set()
     for change in changes:
         path = change.paths[-1]
         if any(map(secrets.is_secret_path, change.paths)):
             withheld.append(path)
-            pull.withheld.update(change.paths)
+            secret.update(_names(change.block))
             continue
         evidence.append(change.block)
+        pull.named.update(_names(change.block))
         if "\nBinary files " in change.block and "\n@@ -" not in change.block:
             if _is_media(pull.reader, change):
                 pull.media += 1
@@ -234,6 +241,7 @@ def _plan(pull: Pull) -> None:
         else:
             shown.append(change)
     pull.evidence = "".join(evidence)
+    pull.named -= secret
     for paths, reason in (
         (withheld, "not handed out, because the name is typical for secrets"),
         (binary, "binary, so there is no text to read"),

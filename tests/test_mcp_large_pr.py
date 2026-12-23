@@ -502,26 +502,36 @@ def test_the_host_is_told_how_to_read_a_pull_request():
 LOGS = "def show(password):\n    print(password, 'placeholder-value')\n"
 
 
-@pytest.mark.parametrize("path", ["secrets/keys.py", "app/secrets/log.py", "secrets/my keys.py", "secrets/chavé.py", 'secrets/a"b.py'])
+@pytest.mark.parametrize("path", ["secrets/keys.py", "app/secrets/log.py", "secrets/my keys.py", "secrets/chavé.py", 'secrets/a"b.py', "secrets/a b/keys.py"])
 def test_an_alert_does_not_show_the_text_of_a_secret_file(pull, path):
     pull.commit({path: LOGS, "src/b.py": "x = 2\n"})
     start = pull.call("preflight_pr")
     out = pull.review()
     assert start["has_blockers"] and out["verdict"] == "blocker"  # the name does not hide the problem
-    assert json.dumps(path, ensure_ascii=False) in start["stage0"] and pull_reader.HIDDEN in out["markdown"]
+    assert json.dumps(path, ensure_ascii=False)[-8:] in start["stage0"] and pull_reader.HIDDEN in out["markdown"]
     for answer in (start, out):
         assert "placeholder-value" not in str(answer) and "`password`" not in str(answer)
 
 
-def test_a_renamed_secret_file_stays_hidden(pull):
+@pytest.mark.parametrize("old", ["secrets/keys.py", "dir b/.env"])
+def test_a_renamed_secret_file_stays_hidden(pull, old):
     """The new name looks normal. The text is still from the file with the secret name."""
-    pull.commit({"secrets/keys.py": "# one\n# two\n# three\n# four\n# five\n# six\n" * 4})
+    pull.commit({old: "# one\n# two\n# three\n# four\n# five\n# six\n" * 4})
     pull.base = pull.head
-    git(pull.root, "mv", "secrets/keys.py", "src_log.py")
+    git(pull.root, "mv", old, "src_log.py")
     pull.commit({"src_log.py": "# one\n# two\n# three\n# four\n# five\n# six\n" * 4 + LOGS})
     start = pull.call("preflight_pr")
     assert start["file_count"] == 1 and start["has_blockers"]
     assert "`password`" not in str(start) + str(pull.review())
+
+
+def test_a_file_with_the_name_that_stage0_reads_changes_nothing(pull):
+    """Stage 0 reads `.env b/log.py` in the header of the renamed file. The author adds a file with that name."""
+    pull.commit({"dir b/.env": "# one\n# two\n# three\n# four\n" * 5})
+    pull.base = pull.head
+    git(pull.root, "mv", "dir b/.env", "log.py")
+    pull.commit({"log.py": "# one\n# two\n# three\n# four\n" * 5 + LOGS, ".env b/log.py": "x = 1\n"})
+    assert "`password`" not in str(pull.call("preflight_pr")) + str(pull.review())
 
 
 def test_an_alert_on_another_file_keeps_its_text(pull):
