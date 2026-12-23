@@ -117,8 +117,8 @@ def watch_once(cfg, path, github, engines, metrics, rules):
             if Memory(conn).spend_today_usd() < cfg.budget.day_usd:
                 return True
         # Only an override with paths needs the files. A pull request that waits is seen again in each sweep.
-        by_path = any(ov.paths and fnmatchcase(repo, ov.repo) for ov in cfg.review_layers.overrides)
-        files = list(parse_patches(get_diff(repo, number))) if by_path else []
+        paths = next((ov.paths for ov in cfg.review_layers.overrides if fnmatchcase(repo, ov.repo)), ())
+        files = list(parse_patches(get_diff(repo, number))) if paths else []
         if "llm" not in plan_layers(cfg.review_layers, repo=repo, touched_files=files, risk_reasons=[]).layers:
             return True
         metrics.inc("iris_review_budget_waits_total")
